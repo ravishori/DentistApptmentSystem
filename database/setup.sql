@@ -58,4 +58,4 @@
 \echo '=== Step 7/7: Seed system data and initial MV refresh ==='
 \ir seeds.sql
 
-\echo '=== Database setup complete (37 tables; 21 base + 4 billing upgrade + 3 multi-doctor + 8 EHR + 1 documents) ==='
+\echo '=== Database setup complete (38 tables; 21 base + 4 billing upgrade + 3 multi-doctor + 8 EHR + 1 documents + 1 app_error_logs created in stored_procedures.sql section 7) ==='

@@ -2,15 +2,15 @@
 
 Baseline for `database/schema.prisma` + the SQL-managed objects the application depends on.
 
-**Not applied to any production or shared database.** Awaiting owner approval per `docs/database/DATABASE_REMEDIATION_PLAN.md` R-01 / BR-OPEN-007.
+**Production adoption has NOT occurred.** The baseline has been authored and rehearsed on disposable PostgreSQL 18.6 only; it has NOT been marked applied on `dentalease_db` or any shared database, and no `prisma migrate resolve --applied 00000000000000_init` command has been executed outside the session's disposable clusters. Awaiting owner approval per `docs/database/DATABASE_REMEDIATION_PLAN.md` R-01 / BR-OPEN-007 and the production-adoption blockers listed below.
 
 ## What this folder contains
 
 | File | Purpose |
 |---|---|
-| `migration.sql` | **Authoritative baseline.** Concatenation of the six canonical DDL files in `database/` in the same FK-safe order as `database/setup.sql` (seeds.sql excluded — seeds are data, not schema). Reproduces the exact live-DB state. Runs on a blank PG 18 database; `prisma migrate deploy` applies it. |
+| `migration.sql` | **Authoritative canonical SQL baseline.** Concatenation of the six canonical DDL files in `database/` in the same FK-safe order as `database/setup.sql` (seeds.sql excluded — seeds are data, not schema). Reproduces the state that `database/setup.sql` produces on a blank PG 18 database; verified byte-for-byte parity on disposable PostgreSQL 18.6. This is the project's declared schema state, not a dump of any production database — `dentalease_db` has not been inspected. `prisma migrate deploy` applies this file. |
 | `migration.prisma-diff.reference.sql` | **Reference only; NOT applied.** Captures what Prisma 5.22 would emit from `prisma migrate diff --from-empty --to-schema-datamodel database/schema.prisma --script` — i.e. what the baseline would look like **if** Prisma were asked to generate it from the schema alone. It covers only the 38 tables and the enums; it does NOT emit the 193 functions, 28 triggers, 4 rules, 2 materialised views, or 4 extensions the application depends on. Kept here so a reviewer can diff this file against `migration.sql` and see the gap concretely. |
-| `drift.evidence.sql` | **Reproducible drift evidence; NOT applied.** The literal output of `prisma migrate diff --from-url=<live DB> --to-schema-datamodel=database/schema.prisma --script` against a fresh `migration.sql` install. Captured 2026-11-29 on disposable PG 18.6, 1021 lines, 345 ALTER / CREATE / DROP operations. Supports the five-category classification below; a reviewer can regenerate this output on any disposable DB and diff against this file. Distinct from `migration.prisma-diff.reference.sql` — that is `--from-empty`, this is `--from-url=<existing>`. |
+| `drift.evidence.sql` | **Reproducible drift evidence; NOT applied.** The literal output of `prisma migrate diff --from-url=<disposable DB with migration.sql applied> --to-schema-datamodel=database/schema.prisma --script`. Captured 2026-11-29 on disposable PG 18.6 against a fresh canonical-baseline installation (`createdb` + `prisma migrate deploy` with this folder's `migration.sql`). 1021 lines, 345 ALTER / CREATE / DROP operations. **Not derived from `dentalease_db` or any production dump.** Supports the five-category classification below; a reviewer can regenerate this output on any disposable DB and diff against this file. Distinct from `migration.prisma-diff.reference.sql` — that is `--from-empty`, this is `--from-url=<canonical-baseline DB>`. |
 | `rollback.sql` | `DROP SCHEMA public CASCADE` + recreate. Disposable-DB only. Production rollback means restoring from the backup taken immediately before baseline marking — see PAC-LG-007. |
 | `README.md` | This document. |
 
@@ -109,7 +109,7 @@ Expected on both a `setup.sql` and a `migration.sql` install: `funcs=193, trigs=
 | Category | Operations | Behavioural impact | Why not applied at baseline |
 |---|---:|---|---|
 | 1 — Naming-only | 258 | None (identical semantics) | Metadata thrash with zero functional gain |
-| 2 — Type representation / widening | 15 | Bounded (DB CHECK preserved) | Full-table rewrites for zero correctness gain |
+| 2 — Type representation / widening | 15 | Bounded (DB CHECK preserved). PostgreSQL may perform binary-compatible conversions in place without a rewrite (for example VARCHAR(n) → TEXT when the length check is not dropped); storage-widening conversions (SMALLINT → INTEGER) require a physical table rewrite. All take an `ACCESS EXCLUSIVE` lock on the target table. | Zero correctness gain |
 | 3 — Default-value changes | 66 | **Breaks direct-SQL inserts in PL/pgSQL and ops scripts** | DB defaults are a stricter superset Prisma does not need |
 | 4 — Constraint / nullability / generated columns | 4 | **Would drop generated cost columns and loosen NOT NULL** | DB holds correctness guarantees Prisma cannot express |
 | 5 — Uniqueness | 2 | **Would forbid cancel-and-rebook / void-and-reissue patterns** | Requires business-logic decision, not a drift fix |
@@ -117,7 +117,7 @@ Expected on both a `setup.sql` and a `migration.sql` install: `funcs=193, trigs=
 
 ### Decision
 
-The baseline is **marked applied** on `dentalease_db` with `prisma migrate resolve --applied 00000000000000_init`; none of the 345 operations is executed.
+The documented adoption path (not yet executed against `dentalease_db`): the baseline is marked applied via `prisma migrate resolve --applied 00000000000000_init`; none of the 345 operations is executed. This has been rehearsed on disposable PostgreSQL 18.6 only. Production adoption is still blocked (see list at the bottom of this document).
 
 **Observed Prisma behaviour** (corrected statement):
 
@@ -131,7 +131,7 @@ The baseline is **marked applied** on `dentalease_db` with `prisma migrate resol
 - `prisma validate` — valid 🚀
 - `prisma migrate deploy` applies `migration.sql` cleanly on a blank DB — exit 0, 38 tables + 2 MVs + 193 functions + 28 triggers + 4 rules created.
 - `rollback.sql` applied after `migration.sql` on a disposable DB restores the empty-schema state.
-- `prisma migrate deploy` is a no-op on a DB where `_prisma_migrations` already carries `00000000000000_init` marked applied.
+- `prisma migrate deploy` is a no-op on a DB where `_prisma_migrations` already carries `00000000000000_init` as applied (verified on disposable PG only).
 - R-03 column types (`appointment_slots.*_time`, `appointments.*_time` as TEXT with the four `*_fmt` CHECK constraints) are included via the embedded `schema.sql` content.
 
 ## Safe adoption procedure for the existing `dentalease_db` (not executed)
@@ -188,47 +188,75 @@ Three-stage gate: **capture → allowlist → review**. Nothing is silently stri
 8. Mirror the SQL change into `database/schema.sql` (or the appropriate DDL file) so `setup.sql` stays canonical.
 9. Rehearse: fresh DB → `prisma migrate deploy` applies baseline + new migration; the new `prisma migrate diff --from-url=<result>` output = `drift.evidence.sql` (byte-identical, no new drift introduced).
 
-**Stage C — automated rejection gate.** A CI step (tracked under PFSR O3) runs the gate script `scripts/db/check-migration-safety.sh`:
+**Stage C — proposed automated rejection gate (not yet implemented in CI).** The repository has no CI pipeline (PFSR O3 is open), and **no gate script is currently committed** — `scripts/db/check-migration-safety.sh` does not exist in this repository. The design below is the proposal that must be implemented alongside CI. The two-test behaviour (negative = 70 hits, positive = 0 hits) was observed by running `grep -cE …` directly against the two inputs as a disposable experiment; this is NOT an executed CI gate.
+
+Proposed script (**not committed**; to be added when PFSR O3 lands):
 
 ```sh
 #!/usr/bin/env bash
+# PROPOSED — not committed. See migration README Stage C.
 # Rejects any new migration SQL that contains prohibited operations unless they
 # are explicitly listed inside its INTENDED-CHANGES-ALLOWLIST block.
 set -euo pipefail
 
-PROHIBITED='DROP DEFAULT|DROP COLUMN|DROP NOT NULL|CREATE UNIQUE INDEX|SET NOT NULL'
+# Operation-specific checks, not broad keyword matching. The patterns below
+# target the exact prohibited shapes; a legitimate ADD COLUMN that happens to
+# include "DEFAULT" will not match a "DROP DEFAULT" scan.
+check_file() {
+  local mig="$1"
+  local body hits
+  body=$(awk '/INTENDED-CHANGES-ALLOWLIST-END/{p=1;next} p' "$mig")
+  hits=""
+
+  # Operation 1: DROP DEFAULT  (ALTER COLUMN "x" DROP DEFAULT)
+  while IFS= read -r line; do
+    [[ $line =~ ALTER[[:space:]]+COLUMN[[:space:]]+\"[a-z_]+\"[[:space:]]+DROP[[:space:]]+DEFAULT ]] \
+      && hits+="DROP DEFAULT:$line\n"
+  done <<< "$body"
+
+  # Operation 2: DROP COLUMN on generated cost columns
+  while IFS= read -r line; do
+    [[ $line =~ DROP[[:space:]]+COLUMN[[:space:]]+\"(net_cost|line_total)\" ]] \
+      && hits+="DROP GENERATED COLUMN:$line\n"
+  done <<< "$body"
+
+  # Operation 3: DROP NOT NULL on chairs.color
+  while IFS= read -r line; do
+    [[ $line =~ ALTER[[:space:]]+TABLE[[:space:]]+\"chairs\".*DROP[[:space:]]+NOT[[:space:]]+NULL ]] \
+      && hits+="DROP NOT NULL:$line\n"
+  done <<< "$body"
+
+  # Operation 4: CREATE UNIQUE INDEX on protected columns
+  while IFS= read -r line; do
+    [[ $line =~ CREATE[[:space:]]+UNIQUE[[:space:]]+INDEX.*(appointments_slot_id_key|invoices_appointment_id_key) ]] \
+      && hits+="CREATE UNIQUE INDEX:$line\n"
+  done <<< "$body"
+
+  [ -n "$hits" ] && { echo -e "::error file=$mig::\n$hits"; return 1; }
+  return 0
+}
+
 EXIT=0
 for mig in database/migrations/*/migration.sql; do
   [ "$mig" = database/migrations/00000000000000_init/migration.sql ] && continue
-  # Extract allowlist block
-  awk '/INTENDED-CHANGES-ALLOWLIST-BEGIN/,/INTENDED-CHANGES-ALLOWLIST-END/' "$mig" > /tmp/allow.$$ || true
-  # Scan SQL body (lines AFTER the allowlist) for prohibited patterns
-  awk '/INTENDED-CHANGES-ALLOWLIST-END/{p=1;next} p' "$mig" \
-    | grep -nE "$PROHIBITED" > /tmp/hits.$$ || true
-  if [ -s /tmp/hits.$$ ]; then
-    echo "::error file=$mig::prohibited operation(s) not in allowlist:"
-    while IFS= read -r hit; do
-      op=$(echo "$hit" | grep -oE "$PROHIBITED" | head -1)
-      if ! grep -qF -- "$op" /tmp/allow.$$; then
-        echo "  $hit"; EXIT=1
-      fi
-    done < /tmp/hits.$$
-  fi
-  rm -f /tmp/allow.$$ /tmp/hits.$$
+  check_file "$mig" || EXIT=1
 done
 exit $EXIT
 ```
 
-Rejection rules:
+Design rules (to govern the eventual implementation, not current behaviour):
 
-- Any migration (other than the baseline `00000000000000_init`) that contains a prohibited operation **outside** its `INTENDED-CHANGES-ALLOWLIST` block → CI red, PR cannot merge.
-- The baseline is exempt by path because every one of its DDL statements is reviewed as part of the baseline PR.
-- Allowlist entries must be plain-English sentences explaining why the operation is intentional. Pattern-only allowlisting (`DROP DEFAULT`) is insufficient; the allowlist is a human-readable change manifest.
-- CI never silently strips or rewrites migration SQL. If the gate fails, the PR author fixes the SQL or adds an explicit allowlist entry.
+- Each prohibited operation is checked with a shape-specific pattern against the migration file's post-allowlist body. **Broad keyword matching is explicitly out of scope** — e.g. a new `CREATE INDEX … UNIQUE` on a different column is not the same operation as the two prohibited unique indexes and must not be rejected on keyword alone.
+- The baseline `00000000000000_init` is exempt by path.
+- Allowlist entries must be plain-English sentences, one per intended operation.
+- CI must never silently strip or rewrite migration SQL. If the gate fails, the PR author either fixes the SQL or adds an explicit allowlist entry; the fix goes into the author's commit.
+- Until the gate is implemented in CI, reviewers enforce the policy manually by comparing any new migration SQL against this list.
 
-### Gate test (2026-11-29, disposable PG 18.6)
+### Gate design-test (2026-11-29, disposable PG 18.6)
 
-**Test 1 — negative case (standing drift as-is):** feeding `drift.evidence.sql` to the gate as if it were a new migration (allowlist empty) → 70 hits:
+Not an executed CI gate — a manual experiment confirming that the `drift.evidence.sql` capture contains the prohibited shapes in expected quantities, and that a hand-written intentional migration does not. The experiment used `grep -cE` with broad patterns against the two inputs:
+
+**Test 1 — standing drift as-is:**
 
 ```
 64 × DROP DEFAULT     — on id and updated_at columns
@@ -237,9 +265,9 @@ Rejection rules:
  2 × CREATE UNIQUE INDEX — on appointments(slot_id), invoices(appointment_id)
 ```
 
-Gate exit code: **1 (rejected)**. Behaviour verified by running `grep -nE 'DROP DEFAULT|DROP COLUMN|DROP NOT NULL|CREATE UNIQUE INDEX' drift.evidence.sql | wc -l` against the captured file.
+Reviewer conclusion for the proposed gate: **reject** (70 prohibited operations).
 
-**Test 2 — positive case (a legitimate intentional change):** a hypothetical migration file adds a column to `patients`:
+**Test 2 — hand-written migration adding a column:**
 
 ```sql
 -- INTENDED-CHANGES-ALLOWLIST-BEGIN
@@ -248,9 +276,9 @@ Gate exit code: **1 (rejected)**. Behaviour verified by running `grep -nE 'DROP 
 ALTER TABLE patients ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en';
 ```
 
-Gate exit code: **0 (accepted)** — the only `SET NOT NULL`-adjacent operation (`NOT NULL DEFAULT`) is a new column and does not trigger the prohibited patterns listed above. No `DROP DEFAULT`, `DROP COLUMN`, `DROP NOT NULL` or `CREATE UNIQUE INDEX` present. If the author had instead run `prisma migrate dev` and committed the diff verbatim, the gate would have rejected 70 prohibited operations unrelated to their intent.
+Reviewer conclusion for the proposed gate: **accept** — no `DROP DEFAULT`, `DROP COLUMN` on generated columns, `DROP NOT NULL` on `chairs.color`, or `CREATE UNIQUE INDEX` on the protected columns. (`NOT NULL DEFAULT 'en'` on a brand-new column is not a prohibited operation.)
 
-Both tests are rehearsable on any disposable PG 18 cluster; `drift.evidence.sql` in this folder is the test fixture.
+Both tests are reproducible by any reviewer on a disposable PG 18 cluster using `drift.evidence.sql` as the fixture. **These are design experiments, not CI runs.**
 
 ### Prohibitions (plain list for grep-ability)
 
