@@ -494,15 +494,27 @@ CREATE TABLE appointment_slots (
     clinic_id       UUID NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
     dentist_id      UUID NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
     slot_date       DATE        NOT NULL,
-    start_time      TIME        NOT NULL,
-    end_time        TIME        NOT NULL,
+    -- R-03: canonical type is TEXT ("HH:MM" or "HH:MM:SS"). PG `time` was
+    -- rejected by Prisma Client 5.22 when the Prisma field is `String` (the
+    -- generated client reads it as "1970-01-01 09:30:00 +00:00" and fails
+    -- the String cast). doctor_schedules / doctor_availabilities in
+    -- multi_doctor.sql already use TEXT; this aligns the two canonical
+    -- sources. Format enforced by CHECK below.
+    start_time      TEXT        NOT NULL,
+    end_time        TEXT        NOT NULL,
     is_booked       BOOLEAN     NOT NULL DEFAULT false,
     is_blocked      BOOLEAN     NOT NULL DEFAULT false,
     block_reason    TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT slots_no_overlap UNIQUE (clinic_id, dentist_id, slot_date, start_time),
-    CONSTRAINT slots_time_order CHECK (end_time > start_time)
+    CONSTRAINT slots_time_order CHECK (end_time > start_time),
+    CONSTRAINT slots_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+    ),
+    CONSTRAINT slots_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+    )
 );
 CREATE INDEX idx_slots_dentist_date ON appointment_slots(clinic_id, dentist_id, slot_date);
 CREATE INDEX idx_slots_available    ON appointment_slots(clinic_id, dentist_id, slot_date)
@@ -522,8 +534,9 @@ CREATE TABLE appointments (
 
     -- Schedule
     appointment_date    DATE        NOT NULL,
-    start_time          TIME        NOT NULL,
-    end_time            TIME        NOT NULL,
+    -- R-03: TEXT, not TIME. See appointment_slots above for rationale.
+    start_time          TEXT        NOT NULL,
+    end_time            TEXT        NOT NULL,
 
     -- Classification
     type                appointment_type   NOT NULL DEFAULT 'consultation',
@@ -554,7 +567,17 @@ CREATE TABLE appointments (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT appt_time_order  CHECK (end_time > start_time),
-    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0)
+    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
+    -- R-03: TEXT storage with HH:MM or HH:MM:SS format enforced in-DB.
+    -- Lexicographic ordering above only works correctly when both sides
+    -- share the same format; the service layer normalises to HH:MM:SS
+    -- (see appointments.service.ts :: dto.startTime + ':00').
+    CONSTRAINT appt_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+    ),
+    CONSTRAINT appt_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+    )
 );
 COMMENT ON TABLE appointments IS 'Bookings — one row per patient visit slot';
 
