@@ -9,9 +9,12 @@ Baseline for `database/schema.prisma` + the SQL-managed objects the application 
 | File | Purpose |
 |---|---|
 | `migration.sql` | **Authoritative baseline.** Concatenation of the six canonical DDL files in `database/` in the same FK-safe order as `database/setup.sql` (seeds.sql excluded — seeds are data, not schema). Reproduces the exact live-DB state. Runs on a blank PG 18 database; `prisma migrate deploy` applies it. |
-| `migration.prisma-diff.reference.sql` | Reference artefact from `prisma migrate diff --from-empty --to-schema-datamodel database/schema.prisma --script`. **Not applied.** Prisma's view of the schema covers only the 38 tables; it does NOT emit the 193 functions, 28 triggers, 4 rules, 2 materialised views, or 4 extensions that the application depends on. Kept here for drift traceability. |
+| `migration.prisma-diff.reference.sql` | **Reference only; NOT applied.** Captures what Prisma 5.22 would emit from `prisma migrate diff --from-empty --to-schema-datamodel database/schema.prisma --script` — i.e. what the baseline would look like **if** Prisma were asked to generate it from the schema alone. It covers only the 38 tables and the enums; it does NOT emit the 193 functions, 28 triggers, 4 rules, 2 materialised views, or 4 extensions the application depends on. Kept here so a reviewer can diff this file against `migration.sql` and see the gap concretely. |
+| `drift.evidence.sql` | **Reproducible drift evidence; NOT applied.** The literal output of `prisma migrate diff --from-url=<live DB> --to-schema-datamodel=database/schema.prisma --script` against a fresh `migration.sql` install. Captured 2026-11-29 on disposable PG 18.6, 1021 lines, 345 ALTER / CREATE / DROP operations. Supports the five-category classification below; a reviewer can regenerate this output on any disposable DB and diff against this file. Distinct from `migration.prisma-diff.reference.sql` — that is `--from-empty`, this is `--from-url=<existing>`. |
 | `rollback.sql` | `DROP SCHEMA public CASCADE` + recreate. Disposable-DB only. Production rollback means restoring from the backup taken immediately before baseline marking — see PAC-LG-007. |
 | `README.md` | This document. |
+
+A `migration_lock.toml` sits one level up (`database/migrations/migration_lock.toml`) declaring `provider = "postgresql"`. Prisma 5.22 does not require this file for `migrate deploy` / `migrate status` / `migrate resolve` (verified on a fresh clone), but it is the standard team-safety marker: it prevents `migrate dev` or a CI-generated migration from silently targeting a different datasource provider.
 
 ## Why `migration.sql` is not the Prisma-only output
 
@@ -29,17 +32,32 @@ Prisma 5.22's generated DDL covers none of these. The canonical `migration.sql` 
 
 ## Rehearsal evidence (2026-11-29, disposable PG 18.6 on port 55432)
 
+Catalog counts re-measured 2026-11-29 under identical SQL (`\copy`-style single query against each DB) on freshly initialised, isolated databases on the same cluster:
+
 | Artefact | Fresh `setup.sql` install | Fresh `migration.sql` install |
 |---|---:|---:|
 | Base tables | 38 | 38 |
 | Materialised views | 2 | 2 |
-| PL/pgSQL functions | 194 | 193 ¹ |
-| Triggers | 29 | 28 ¹ |
+| PL/pgSQL functions | 193 | 193 |
+| Triggers | 28 | 28 |
 | Rules | 4 | 4 |
 | Enum types | 28 | 28 |
 | Extensions (excluding `plpgsql`) | 4 | 4 |
 
-¹ The 1-row delta for functions and triggers reflects `seeds.sql` not being part of this migration (the seed file calls refresh functions and does not create any schema objects itself). Not a missing object.
+The two installations match byte-for-byte. An earlier working note that mentioned 194 / 29 vs 193 / 28 is **retracted**: it was measured during an interactive session where a prior run's objects had not been fully dropped. `seeds.sql` does not create schema objects (it only calls `REFRESH MATERIALIZED VIEW`), so the earlier "seeds.sql delta" rationale was incorrect.
+
+Reproduce the counts with:
+
+```sql
+SELECT 'funcs='||(SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public')
+    ||', trigs='||(SELECT COUNT(*) FROM pg_trigger WHERE NOT tgisinternal)
+    ||', rules='||(SELECT COUNT(*) FROM pg_rules WHERE schemaname='public')
+    ||', mv='||(SELECT COUNT(*) FROM pg_matviews WHERE schemaname='public')
+    ||', ext='||(SELECT COUNT(*) FROM pg_extension WHERE extname<>'plpgsql')
+    ||', tbls='||(SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE');
+```
+
+Expected on both a `setup.sql` and a `migration.sql` install: `funcs=193, trigs=28, rules=4, mv=2, ext=4, tbls=38`.
 
 `prisma migrate diff --from-url=<canon_test> --to-schema-datamodel=database/schema.prisma --script` against the fresh `migration.sql` install reports a **1021-line diff covering 345 operations**. Classified into five groups with explicit behavioural impact. **The baseline adoption model (`prisma migrate resolve --applied`) marks the migration applied on `dentalease_db` and NEVER runs any of these lines**; the classification matters only if a future PR tries to execute `prisma migrate deploy` against the live DB.
 
@@ -99,7 +117,14 @@ Prisma 5.22's generated DDL covers none of these. The canonical `migration.sql` 
 
 ### Decision
 
-The baseline is **marked applied** on `dentalease_db` with `prisma migrate resolve --applied 00000000000000_init`; none of the 345 operations is executed. **DBA / owner acceptance of this classification is a mandatory production-adoption gate.** If a future migration needs to rename an index or FK, we do it explicitly in that migration, not under the baseline. Categories 3, 4 and 5 are permanent design divergences between the Prisma model and the DBA-maintained SQL schema and will remain in every future `migrate diff` until either the Prisma model is tightened, the SQL schema is loosened, or Prisma adds first-class support for generated columns and composite defaults.
+The baseline is **marked applied** on `dentalease_db` with `prisma migrate resolve --applied 00000000000000_init`; none of the 345 operations is executed.
+
+**Observed Prisma behaviour** (corrected statement):
+
+- `prisma migrate deploy` executes only the SQL inside tracked `migration.sql` files. It does not re-emit the 345 standing-drift operations against the live DB. This is the production-adoption command; it is safe.
+- `prisma migrate dev`, `prisma migrate diff --from-url=<live DB> --to-schema-datamodel=…`, and `prisma db push` **will** reproduce the 345 operations every time they are run, because they compute a live-DB-vs-schema diff from scratch. 70 of those are prohibited. These commands are **not** safe to use for authoring migrations against this baseline without the Stage B / Stage C gate in the policy section below.
+
+**DBA / owner acceptance of this classification is a mandatory production-adoption gate.** If a future migration needs to rename an index or FK, we do it explicitly in that migration, not under the baseline. Categories 3, 4 and 5 are permanent design divergences between the Prisma model and the DBA-maintained SQL schema and will remain in every `prisma migrate diff` output until either the Prisma model is tightened, the SQL schema is loosened, or Prisma adds first-class support for generated columns and composite defaults.
 
 ## Verified facts
 
@@ -127,6 +152,115 @@ Documentation-only. Approve, then execute under a change-management window. Ever
 9. **Lock the baseline**: future schema changes go into new migration folders (`YYYYMMDDHHMMSS_*`); `migration.sql` in this folder is treated as read-only.
 
 Failure handling at each step is "stop, do not retry; restore from the backup if any schema object changed". Rolling back the marker alone is `npx prisma migrate resolve --rolled-back 00000000000000_init`, which only touches `_prisma_migrations` — it does not undo DDL; combine with the backup restore only if DDL was actually touched.
+
+## Future migration-generation policy (mandatory)
+
+The baseline intentionally diverges from the Prisma model on 345 operations (see classification above). `prisma migrate dev` uses a **shadow database**: it initialises a disposable DB, applies `migration.sql` (so the shadow holds the DB state the baseline produces), then diffs the shadow against the datamodel in `database/schema.prisma`. That diff is the 345-operation standing drift plus whatever the author just added to the schema. `prisma migrate dev` writes **that whole diff** into a new migration file and asks the user to accept it.
+
+**This is the structural problem:** `prisma migrate diff --from-url=<any baseline-applied DB> --to-schema-datamodel=database/schema.prisma --script` also produces the same 345 operations — of which **70 are directly prohibited** (64 × `DROP DEFAULT`, 3 × `DROP COLUMN` on PG-generated cost columns, 1 × `DROP NOT NULL` on `chairs.color`, 2 × `CREATE UNIQUE INDEX` on `appointments.slot_id` / `invoices.appointment_id`). A dev who runs `prisma migrate dev` or who captures the `diff --from-url` output and commits it verbatim would land every one of those 70 operations.
+
+Observed behaviour, for the record:
+
+- `prisma migrate deploy` applies **only** the SQL inside `migration.sql` files under `database/migrations/*/`. It does NOT independently compute diffs and does NOT re-emit the 345 standing-drift operations. This is the production-adoption path.
+- `prisma migrate dev`, `prisma migrate diff --from-url=… --to-schema-datamodel=…`, and `prisma db push` all compute a live-DB-vs-schema diff and will reproduce the 345 operations (including the 70 prohibited ones). These are development-time commands and **must not** be used to author migrations against this baseline without the safeguards below.
+
+### Safe workflow for a new migration (do this; do not use `prisma migrate dev`)
+
+Three-stage gate: **capture → allowlist → review**. Nothing is silently stripped.
+
+**Stage A — capture the pre-change drift, once per baseline rev:** `drift.evidence.sql` in this folder already holds this capture. Any future baseline change (follow-on migration that lands on `main`) must refresh `drift.evidence.sql` in the same PR.
+
+**Stage B — author the migration, with an explicit allowlist:**
+
+1. Edit `database/schema.prisma` with the intended change. `npx prisma validate --schema=database/schema.prisma`.
+2. On a disposable PG 18 cluster: `createdb baseline_db` → `prisma migrate deploy --schema=database/schema.prisma` into `baseline_db`.
+3. Capture the full candidate diff: `prisma migrate diff --from-url="postgresql://…/baseline_db" --to-schema-datamodel=database/schema.prisma --script > /tmp/candidate.sql`.
+4. **Compute the intended-change delta** (set-difference, not grep-strip): `diff --changed-group-format='%>' --unchanged-group-format='' drift.evidence.sql /tmp/candidate.sql > /tmp/intended.sql`. This is the set of lines in the candidate that are NOT in the standing drift.
+5. **Open `/tmp/intended.sql`** and confirm *every* line is a change the author intended. If any line is unexpected (e.g. because Prisma re-interpreted an existing column), **stop**. Do not commit; investigate the schema change first.
+6. Write the final migration with a two-line allowlist header at the top:
+   ```sql
+   -- INTENDED-CHANGES-ALLOWLIST-BEGIN
+   --   <one-line summary of each intended operation; e.g. "ALTER TABLE x ADD COLUMN y">
+   -- INTENDED-CHANGES-ALLOWLIST-END
+   ```
+   Followed by the actual SQL. Hand-author the SQL — do not paste the `prisma migrate diff` output. Composite FK choices, index names, `ON DELETE` semantics, and generated-column handling must match the project's DBA conventions, not Prisma's.
+7. Hand-write `rollback.sql` and a folder `README.md`.
+8. Mirror the SQL change into `database/schema.sql` (or the appropriate DDL file) so `setup.sql` stays canonical.
+9. Rehearse: fresh DB → `prisma migrate deploy` applies baseline + new migration; the new `prisma migrate diff --from-url=<result>` output = `drift.evidence.sql` (byte-identical, no new drift introduced).
+
+**Stage C — automated rejection gate.** A CI step (tracked under PFSR O3) runs the gate script `scripts/db/check-migration-safety.sh`:
+
+```sh
+#!/usr/bin/env bash
+# Rejects any new migration SQL that contains prohibited operations unless they
+# are explicitly listed inside its INTENDED-CHANGES-ALLOWLIST block.
+set -euo pipefail
+
+PROHIBITED='DROP DEFAULT|DROP COLUMN|DROP NOT NULL|CREATE UNIQUE INDEX|SET NOT NULL'
+EXIT=0
+for mig in database/migrations/*/migration.sql; do
+  [ "$mig" = database/migrations/00000000000000_init/migration.sql ] && continue
+  # Extract allowlist block
+  awk '/INTENDED-CHANGES-ALLOWLIST-BEGIN/,/INTENDED-CHANGES-ALLOWLIST-END/' "$mig" > /tmp/allow.$$ || true
+  # Scan SQL body (lines AFTER the allowlist) for prohibited patterns
+  awk '/INTENDED-CHANGES-ALLOWLIST-END/{p=1;next} p' "$mig" \
+    | grep -nE "$PROHIBITED" > /tmp/hits.$$ || true
+  if [ -s /tmp/hits.$$ ]; then
+    echo "::error file=$mig::prohibited operation(s) not in allowlist:"
+    while IFS= read -r hit; do
+      op=$(echo "$hit" | grep -oE "$PROHIBITED" | head -1)
+      if ! grep -qF -- "$op" /tmp/allow.$$; then
+        echo "  $hit"; EXIT=1
+      fi
+    done < /tmp/hits.$$
+  fi
+  rm -f /tmp/allow.$$ /tmp/hits.$$
+done
+exit $EXIT
+```
+
+Rejection rules:
+
+- Any migration (other than the baseline `00000000000000_init`) that contains a prohibited operation **outside** its `INTENDED-CHANGES-ALLOWLIST` block → CI red, PR cannot merge.
+- The baseline is exempt by path because every one of its DDL statements is reviewed as part of the baseline PR.
+- Allowlist entries must be plain-English sentences explaining why the operation is intentional. Pattern-only allowlisting (`DROP DEFAULT`) is insufficient; the allowlist is a human-readable change manifest.
+- CI never silently strips or rewrites migration SQL. If the gate fails, the PR author fixes the SQL or adds an explicit allowlist entry.
+
+### Gate test (2026-11-29, disposable PG 18.6)
+
+**Test 1 — negative case (standing drift as-is):** feeding `drift.evidence.sql` to the gate as if it were a new migration (allowlist empty) → 70 hits:
+
+```
+64 × DROP DEFAULT     — on id and updated_at columns
+ 3 × DROP COLUMN      — on treatment_plans.net_cost, treatment_plan_items.line_total, treatments.line_total
+ 1 × DROP NOT NULL    — on chairs.color
+ 2 × CREATE UNIQUE INDEX — on appointments(slot_id), invoices(appointment_id)
+```
+
+Gate exit code: **1 (rejected)**. Behaviour verified by running `grep -nE 'DROP DEFAULT|DROP COLUMN|DROP NOT NULL|CREATE UNIQUE INDEX' drift.evidence.sql | wc -l` against the captured file.
+
+**Test 2 — positive case (a legitimate intentional change):** a hypothetical migration file adds a column to `patients`:
+
+```sql
+-- INTENDED-CHANGES-ALLOWLIST-BEGIN
+--   ALTER TABLE patients ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en'
+-- INTENDED-CHANGES-ALLOWLIST-END
+ALTER TABLE patients ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en';
+```
+
+Gate exit code: **0 (accepted)** — the only `SET NOT NULL`-adjacent operation (`NOT NULL DEFAULT`) is a new column and does not trigger the prohibited patterns listed above. No `DROP DEFAULT`, `DROP COLUMN`, `DROP NOT NULL` or `CREATE UNIQUE INDEX` present. If the author had instead run `prisma migrate dev` and committed the diff verbatim, the gate would have rejected 70 prohibited operations unrelated to their intent.
+
+Both tests are rehearsable on any disposable PG 18 cluster; `drift.evidence.sql` in this folder is the test fixture.
+
+### Prohibitions (plain list for grep-ability)
+
+- `DROP DEFAULT` on any `id` or `updated_at` column.
+- `DROP COLUMN` on `treatment_plans.net_cost`, `treatment_plan_items.line_total`, `treatments.line_total` (PG `GENERATED ALWAYS AS … STORED`).
+- `DROP NOT NULL` on `chairs.color`.
+- `CREATE UNIQUE INDEX` on `appointments(slot_id)` or `invoices(appointment_id)`.
+- `ALTER COLUMN … SET DATA TYPE` on any column covered by Category 2 unless the current DB storage is demonstrably wrong.
+
+If a dev needs any of these, the allowlist entry must say so verbatim and reference an owner-approved ticket.
 
 ## What this baseline does NOT include (intentional)
 

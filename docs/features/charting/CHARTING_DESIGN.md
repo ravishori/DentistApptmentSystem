@@ -6,7 +6,7 @@
 | Design status | **Accepted (Revision 2 + six technical corrections)** |
 | Date | 2026-11-29 |
 | Repository | `D:\ravishori\DentistAptSystem` · remote `ravishori/DentistApptmentSystem` |
-| Design branch | `db/r01-r02-prep` (branched off `main`; preserved as uncommitted doc change) |
+| Design branch | `db/r01-r02-prep` (branched off `main`). Document is committed in PR #4 as a design-only reference example for AGENTS.md §6; no implementation code, migrations or schema changes ship with PR #4. |
 | Code impact | None (design only) |
 | Reuses | `dental_charts`, `teeth`, `visits`, `diagnoses`, `treatment_plans`, `treatment_plan_items`, `tooth_condition`, `tooth_surface` |
 | Blocks on | `R-01` (migrations baseline) and `R-02` (`setup.sql` fix) landing in `main` |
