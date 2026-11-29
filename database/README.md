@@ -51,11 +51,17 @@ script's own directory regardless of psql's CWD.
 
 - **R-03 resolved 2026-11-29** — `appointment_slots.start_time` /
   `end_time` and `appointments.start_time` / `end_time` are **`TEXT`**, not
-  `TIME`. The format is `HH:MM` or `HH:MM:SS` (strict 24-hour), enforced by
-  the CHECK constraints `slots_start_time_fmt`, `slots_end_time_fmt`,
-  `appt_start_time_fmt`, `appt_end_time_fmt`. Prisma fields stay `String`;
-  DTO-level `class-validator @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)` already
-  guards every write surface (see
+  `TIME`. The canonical stored format is **`HH:MM:SS` only** (strict 24-hour, 8
+  chars), enforced by the CHECK constraints `slots_start_time_fmt`,
+  `slots_end_time_fmt`, `appt_start_time_fmt`, `appt_end_time_fmt`. Short-form
+  `HH:MM` is rejected at the DB layer. Earlier drafts accepted both forms, but
+  mixed-format text comparison is unsafe (`'09:00' < '09:00:00'` is TRUE
+  lexicographically, which would let the `*_time_order` CHECKs pass a 0-second
+  or paradoxically-ordered appointment). Tightening to fixed-length 8-char
+  values eliminates that risk while keeping the Prisma `String` contract
+  intact. Prisma fields stay `String`;
+  DTO-level `class-validator @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)` guards
+  every write surface (see
   `apps/api/src/modules/appointments/dto/{book-appointment,update-appointment,generate-slots}.dto.ts`).
   The service layer normalises HH:MM → HH:MM:SS before DB write
   (`appointments.service.ts` lines 122 / 273).

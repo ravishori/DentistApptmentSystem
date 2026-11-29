@@ -537,12 +537,21 @@ CREATE TABLE appointment_slots (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT slots_no_overlap UNIQUE (clinic_id, dentist_id, slot_date, start_time),
+    -- Canonical storage is HH:MM:SS (8 chars). Short-form HH:MM is NOT
+    -- accepted at the DB layer because a mixed-format comparison can
+    -- paradoxically make a longer HH:MM:SS value sort higher than an
+    -- HH:MM value representing the same or later clock time (lex order
+    -- on TEXT: '09:00' < '09:00:00' is TRUE). The application services
+    -- accept HH:MM at the DTO boundary and normalise to HH:MM:SS before
+    -- INSERT/UPDATE (appointments.service.ts :: dto.startTime + ':00';
+    -- slots.service.ts :: .format('HH:mm:ss')), so this stricter CHECK
+    -- is purely defensive against direct-SQL paths.
     CONSTRAINT slots_time_order CHECK (end_time > start_time),
     CONSTRAINT slots_start_time_fmt CHECK (
-        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
     ),
     CONSTRAINT slots_end_time_fmt   CHECK (
-        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
     )
 );
 CREATE INDEX idx_slots_dentist_date ON appointment_slots(clinic_id, dentist_id, slot_date);
@@ -598,14 +607,15 @@ CREATE TABLE appointments (
     CONSTRAINT appt_time_order  CHECK (end_time > start_time),
     CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
     -- R-03: TEXT storage with HH:MM or HH:MM:SS format enforced in-DB.
-    -- Lexicographic ordering above only works correctly when both sides
-    -- share the same format; the service layer normalises to HH:MM:SS
-    -- (see appointments.service.ts :: dto.startTime + ':00').
+    -- Canonical storage is HH:MM:SS (see note on appointment_slots above).
+    -- Short-form HH:MM is NOT accepted at the DB layer; `appt_time_order`
+    -- (above) is a safe lex comparison because every stored value is
+    -- fixed-length 8-char HH:MM:SS.
     CONSTRAINT appt_start_time_fmt CHECK (
-        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
     ),
     CONSTRAINT appt_end_time_fmt   CHECK (
-        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
     )
 );
 COMMENT ON TABLE appointments IS 'Bookings — one row per patient visit slot';
