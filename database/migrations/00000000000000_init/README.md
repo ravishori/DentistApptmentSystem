@@ -134,6 +134,40 @@ The documented adoption path (not yet executed against `dentalease_db`): the bas
 - `prisma migrate deploy` is a no-op on a DB where `_prisma_migrations` already carries `00000000000000_init` as applied (verified on disposable PG only).
 - R-03 column types (`appointment_slots.*_time`, `appointments.*_time` as TEXT with the four `*_fmt` CHECK constraints) are included via the embedded `schema.sql` content.
 
+### H-1 resolution — HH:MM:SS canonical storage (2026-11-29, follow-up commit `68115ca`)
+
+- The four appointment time-format CHECK constraints (`slots_start_time_fmt`,
+  `slots_end_time_fmt`, `appt_start_time_fmt`, `appt_end_time_fmt`) now enforce
+  **`HH:MM:SS` only** via regex `^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$`.
+- The database column type remains **TEXT**; the Prisma field type remains `String`.
+- Application DTOs continue to accept `HH:MM` at the API boundary (`class-validator`
+  `@Matches(/^([01]\d|2[0-3]):[0-5]\d$/)`). The service layer normalises to
+  `HH:MM:SS` before writing (`appointments.service.ts` line 122 and 273 append
+  `':00'`; `slots.service.ts` formats via `.format('HH:mm:ss')`).
+- The ordering constraints `slots_time_order` / `appt_time_order` (`end_time > start_time`)
+  are safe because every stored value is now fixed-length 8-character `HH:MM:SS`,
+  so lex comparison agrees with time comparison.
+- **Direct SQL** that attempts to INSERT `HH:MM` is rejected by PostgreSQL with
+  SQLSTATE 23514 (`new row … violates check constraint "..._fmt"`). Verified on
+  disposable PG 18.6 across both `appointment_slots` and `appointments`.
+
+### H-1 evidence procedure — `drift.evidence.sql` left unchanged (verified)
+
+- CHECK constraints are a DB-only artefact; the Prisma schema model does not
+  express them. `prisma migrate diff` therefore never emits CHECK lines in
+  either direction, so changing a CHECK regex cannot alter the diff output.
+- To confirm, a fresh disposable PostgreSQL 18.6 cluster was initialised,
+  `prisma migrate deploy` applied the updated baseline, and
+  `prisma migrate diff --from-url=<the deployed DB> --to-schema-datamodel=database/schema.prisma --script`
+  was captured.
+- `diff` between the new capture and the committed
+  `database/migrations/00000000000000_init/drift.evidence.sql` → **exit 0**
+  (byte-identical, 1021 lines each).
+- Consequently the committed evidence file remains a valid, reproducible
+  artefact and was correctly left unchanged. Any future change to
+  `drift.evidence.sql` must be backed by a `diff` run that demonstrates a
+  real difference.
+
 ## Safe adoption procedure for the existing `dentalease_db` (not executed)
 
 Documentation-only. Approve, then execute under a change-management window. Every step is done against a disposable clone first; production runs only after the clone succeeds.
