@@ -494,15 +494,36 @@ CREATE TABLE appointment_slots (
     clinic_id       UUID NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
     dentist_id      UUID NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
     slot_date       DATE        NOT NULL,
-    start_time      TIME        NOT NULL,
-    end_time        TIME        NOT NULL,
+    -- R-03: canonical type is TEXT ("HH:MM" or "HH:MM:SS"). PG `time` was
+    -- rejected by Prisma Client 5.22 when the Prisma field is `String` (the
+    -- generated client reads it as "1970-01-01 09:30:00 +00:00" and fails
+    -- the String cast). doctor_schedules / doctor_availabilities in
+    -- multi_doctor.sql already use TEXT; this aligns the two canonical
+    -- sources. Format enforced by CHECK below.
+    start_time      TEXT        NOT NULL,
+    end_time        TEXT        NOT NULL,
     is_booked       BOOLEAN     NOT NULL DEFAULT false,
     is_blocked      BOOLEAN     NOT NULL DEFAULT false,
     block_reason    TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT slots_no_overlap UNIQUE (clinic_id, dentist_id, slot_date, start_time),
-    CONSTRAINT slots_time_order CHECK (end_time > start_time)
+    -- Canonical storage is HH:MM:SS (8 chars). Short-form HH:MM is NOT
+    -- accepted at the DB layer because a mixed-format comparison can
+    -- paradoxically make a longer HH:MM:SS value sort higher than an
+    -- HH:MM value representing the same or later clock time (lex order
+    -- on TEXT: '09:00' < '09:00:00' is TRUE). The application services
+    -- accept HH:MM at the DTO boundary and normalise to HH:MM:SS before
+    -- INSERT/UPDATE (appointments.service.ts :: dto.startTime + ':00';
+    -- slots.service.ts :: .format('HH:mm:ss')), so this stricter CHECK
+    -- is purely defensive against direct-SQL paths.
+    CONSTRAINT slots_time_order CHECK (end_time > start_time),
+    CONSTRAINT slots_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    ),
+    CONSTRAINT slots_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    )
 );
 CREATE INDEX idx_slots_dentist_date ON appointment_slots(clinic_id, dentist_id, slot_date);
 CREATE INDEX idx_slots_available    ON appointment_slots(clinic_id, dentist_id, slot_date)
@@ -522,8 +543,9 @@ CREATE TABLE appointments (
 
     -- Schedule
     appointment_date    DATE        NOT NULL,
-    start_time          TIME        NOT NULL,
-    end_time            TIME        NOT NULL,
+    -- R-03: TEXT, not TIME. See appointment_slots above for rationale.
+    start_time          TEXT        NOT NULL,
+    end_time            TEXT        NOT NULL,
 
     -- Classification
     type                appointment_type   NOT NULL DEFAULT 'consultation',
@@ -554,7 +576,18 @@ CREATE TABLE appointments (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT appt_time_order  CHECK (end_time > start_time),
-    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0)
+    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
+    -- R-03: TEXT storage with HH:MM or HH:MM:SS format enforced in-DB.
+    -- Canonical storage is HH:MM:SS (see note on appointment_slots above).
+    -- Short-form HH:MM is NOT accepted at the DB layer; `appt_time_order`
+    -- (above) is a safe lex comparison because every stored value is
+    -- fixed-length 8-char HH:MM:SS.
+    CONSTRAINT appt_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    ),
+    CONSTRAINT appt_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    )
 );
 COMMENT ON TABLE appointments IS 'Bookings — one row per patient visit slot';
 

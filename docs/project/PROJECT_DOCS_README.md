@@ -25,13 +25,26 @@ Repository: `D:\ravishori\DentistAptSystem` (remote `origin` = `https://github.c
 
 | File | Role |
 |---|---|
-| `AGENTS.md` | Repository governance; mandatory feature-status discipline; safety rules. |
+| `AGENTS.md` | Repository governance; mandatory feature-status discipline; safety rules; **modular feature-development discipline (§6)**. |
 | `docs/PROJECT_FEATURE_STATUS.md` | Evidence-based feature status (A1–P5). Authoritative for verification state. |
 | `ARCHITECTURE.md` | Technical architecture (modules, schema, APIs, multi-tenancy, scaling, security). |
 | `database/schema.prisma` | Authoritative data model. |
+| `database/README.md` | DDL file inventory, bootstrap procedure, canonical-type divergences, `pg_dump` cheat-sheet. |
+| `docs/database/DATABASE_GAP_ASSESSMENT.md` | Read-only gap findings. |
+| `docs/database/DATABASE_REMEDIATION_PLAN.md` | R-01 … R-19 (schema baseline, canonical types, audit, RLS, backup, role separation). |
+| `docs/database/diagnostics/*.sql` | SELECT-only operator scripts. |
 | `docs/security/*` | Sensitive-data authorisation review, treatment-price policy, WhatsApp route inventory. |
 | `docs/OBSERVABILITY.md` | Logging, alerting, retries. |
 | `docs/runbooks/INCIDENT_RESPONSE.md` | On-call runbook. |
+| `docs/features/` | Per-feature design docs (new features open here; link from PFSR rows). |
+
+## Feature designs
+
+Each new feature lands a short design doc under `docs/features/<name>/<FEATURE>_DESIGN.md` before implementation per `AGENTS.md` §6. The design must reuse existing standards (this index) and name the owner decisions it depends on.
+
+| Feature | Document | Status |
+|---|---|---|
+| Advanced Dental Charting | [`../features/charting/CHARTING_DESIGN.md`](../features/charting/CHARTING_DESIGN.md) | Accepted (Rev 2 + corrections). Awaiting OD-DC-01 … 09 and R-01/R-02 prerequisites. |
 
 ## Precedence rule
 
@@ -49,3 +62,4 @@ In case of conflict between the documents above, the precedence for DentalEase v
 |---|---|---|
 | 2026-11-22 | Added DentalEase v1.0 controlled documents (BRD, FRD, RBAC, clinical workflow, financial workflow, NFR-security, production acceptance). Noted conflict with imported `MASTER_PROJECT_TRACKER.md`. Documentation-only. | Documentation agent |
 | 2026-11-22 | Rev 1.1 amendments applied to all seven controlled documents per owner-approved **DentalEase v1.0 — Owner Decision Record** (items A1–D21): two-primary-role model + ownership attribute, dentist approval gate on every booking, TreatmentSession as separate artefact, split payments, separate receipts, configurable GST, configurable discount limits, dentist-approved refunds; insurance and treatment packages moved to OOS. Prior document history preserved per `DEVELOPMENT_DOCUMENTATION_POLICY.md`. **No code, migration, route, data or branch change.** | Documentation agent |
+| 2026-11-29 | Added `docs/features/` index entry and companion rows for `database/README.md`, `docs/database/*`. Added **Feature designs** section. Reflects the new modular-feature discipline in `AGENTS.md` §6: new feature work drops a design doc here first, reuses the standing standards, and PR reviews cover the diff only (no repo-wide re-audits). First design: Advanced Dental Charting. **Documentation only.** | Documentation agent |
