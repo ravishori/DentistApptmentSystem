@@ -1,5 +1,11 @@
 -- =============================================================================
--- DentalEase — PostgreSQL Schema
+-- DentalEase — PostgreSQL Schema  (PARTIAL: step 1 of the setup chain)
+-- DO NOT RUN THIS FILE ON ITS OWN. It creates only the 21 base tables; the other 17 tables, several
+-- columns the application needs (e.g. payments.patient_id, invoices.cgst/sgst/igst), the functions,
+-- triggers and materialised views come from the later steps. Install with `database/setup.sql`
+-- (or `prisma migrate deploy`); see database/README.md. After the dated migration
+-- 20261205000000_drop_sync_invoice_paid_trigger there is no payments->invoices trigger; the
+-- application (BillingLedgerService) owns invoice payment state.
 -- Multi-tenant SaaS · India-first · WhatsApp-first
 -- =============================================================================
 
@@ -766,7 +772,7 @@ CREATE TABLE invoices (
     tax_amt         NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     total_amount    NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     paid_amount     NUMERIC(12,2) NOT NULL DEFAULT 0.00,
-    balance_amount  NUMERIC(12,2) GENERATED ALWAYS AS (total_amount - paid_amount) STORED,
+    balance_amount  NUMERIC(12,2) NOT NULL DEFAULT 0.00,   -- plain column maintained by the application (BillingLedgerService); matches the baseline migration
 
     notes           TEXT,
     terms           TEXT,
@@ -904,35 +910,9 @@ CREATE INDEX idx_pay_invoice   ON payments(invoice_id);
 CREATE INDEX idx_pay_status    ON payments(clinic_id, status);
 CREATE INDEX idx_pay_rzp       ON payments(razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL;
 
--- Keep invoice.paid_amount in sync
-CREATE OR REPLACE FUNCTION sync_invoice_paid()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
-DECLARE
-    v_paid NUMERIC(12,2);
-BEGIN
-    SELECT COALESCE(SUM(amount), 0)
-    INTO v_paid
-    FROM payments
-    WHERE invoice_id = COALESCE(NEW.invoice_id, OLD.invoice_id)
-      AND status = 'success';
-
-    UPDATE invoices
-    SET    paid_amount = v_paid,
-           status = CASE
-               WHEN v_paid <= 0             THEN 'sent'
-               WHEN v_paid < total_amount   THEN 'partially_paid'
-               ELSE                              'paid'
-           END,
-           paid_at = CASE WHEN v_paid >= total_amount THEN NOW() ELSE NULL END
-    WHERE  id = COALESCE(NEW.invoice_id, OLD.invoice_id);
-
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_payments_sync_invoice
-    AFTER INSERT OR UPDATE OF status ON payments
-    FOR EACH ROW EXECUTE FUNCTION sync_invoice_paid();
+-- Invoice payment state (paid_amount, balance_amount, status, paid_at) is maintained by the application
+-- (BillingLedgerService), in one row-locked transaction per payment / refund / cancellation. There is NO payments -> invoices trigger:
+-- the former sync_invoice_paid() trigger was removed by migration 20261205000000_drop_sync_invoice_paid_trigger.
 
 
 -- =============================================================================

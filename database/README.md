@@ -17,25 +17,50 @@ express (checks, rules, triggers, helper functions, materialised views).
 | `documents_schema.sql` | 1 table: `documents` (FK on `visits(id)`, **must be run after `ehr_schema.sql`**). |
 | `stored_procedures.sql` | Triggers, helper functions (`log_db_error`, `book_appointment_atomic`, …), materialised views (`mv_clinic_monthly_revenue`, `mv_appointment_weekly`) and refresh functions. Also creates `app_error_logs` (section 7). |
 | `seeds.sql` | Platform-level seed + first (non-concurrent) MV refresh. |
-| `setup.sql` | Orchestrator. Runs the seven files above in FK-correct order via `\ir` (CWD-independent). |
+| `setup.sql` | Orchestrator. Runs the seven files above (plus the dated trigger-removal migration, before seeds) in FK-correct order via `\ir` (CWD-independent). |
 | `proposals/migrations/` | Three unapproved, unapplied proposals + rollback. See the folder's own README. |
 
 ## Bootstrapping a fresh database
+
+There are two supported installation paths. **Both must produce the same final schema** (tables, columns, enums,
+constraints, indexes, functions, triggers, extensions). Neither is safe to run against an existing shared database
+without an approved plan; always rehearse on a disposable database first.
+
+### Path A — `setup.sql` (psql)
 
 ```bash
 createdb dentalease_db
 psql -h localhost -U postgres -d dentalease_db -f database/setup.sql
 ```
 
-Also works from inside `database/`:
+Runs, in order (`\ir`, so it works from any working directory): `schema.sql` (21 base tables) →
+`billing_upgrade.sql` → `multi_doctor.sql` → `ehr_schema.sql` → `documents_schema.sql` → `stored_procedures.sql` →
+the dated migration(s) under `migrations/` that follow the baseline (currently
+`20261205000000_drop_sync_invoice_paid_trigger`, `20261205000100_restore_idx_inv_outstanding`) → `seeds.sql`. It also loads seed data. `schema.sql` and the other
+SQL files are parts of this chain and are **not** meant to be run alone.
+
+Shell wrapper: `bash scripts/setup-db.sh [--reset]` creates the database (or accepts an empty one), refuses to install into a
+database that already has tables, runs `setup.sql` (it does not duplicate the sequence), exits non-zero on any failure and then
+sets `app.encryption_key` from `ENCRYPTION_KEY` (environment, else the repo `.env`). Needs `DB_PASS`; optional `DB_HOST`,
+`DB_PORT`, `DB_NAME`, `DB_USER`, `PSQL_BIN`, `DB_LC_COLLATE`/`DB_LC_CTYPE` (empty = omit).
+
+### Path B — Prisma migrations
 
 ```bash
-cd database
-psql -h localhost -U postgres -d dentalease_db -f setup.sql
+createdb dentalease_db
+DATABASE_URL=postgresql://… npx prisma migrate deploy --schema=database/schema.prisma
 ```
 
-`setup.sql` uses `\ir` (include relative) so includes resolve against the
-script's own directory regardless of psql's CWD.
+Applies `migrations/00000000000000_init` (the concatenated baseline of the six DDL files; no seeds) and then every dated
+folder in timestamp order. Do **not** use `prisma migrate dev` or `db push` (see AGENTS.md and the baseline README).
+
+### Keeping the paths equal
+When a dated migration is added: (1) add it under `migrations/`; (2) add its `\ir` line to `setup.sql` before
+`seeds.sql`, in timestamp order; (3) mirror the change in the matching DDL file only if the file must stay
+representative of the final schema; (4) rehearse both paths on new disposable databases and compare catalogs.
+Historical baseline migrations are never edited. Note: `migrations/00000000000000_init/README.md` was written before
+the trigger-removal migration and still describes the baseline-only counts (193 functions / 28 triggers); the final
+counts after the dated migration are 192 functions / 27 triggers on both paths.
 
 ## Tables that live outside the Prisma Client
 

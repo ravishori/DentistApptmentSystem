@@ -1,6 +1,7 @@
 -- =============================================================================
 -- DentalEase — Complete Database Setup Script
 -- Run this once against a blank PostgreSQL 16+ database.
+-- The seven SQL files below are PARTS of one install; none is meant to be run alone.
 --
 -- Usage:
 --   psql -h localhost -U postgres -d dentalease_db -f database/setup.sql
@@ -26,8 +27,21 @@
 --   6. stored_procedures.sql — functions, triggers and materialised views.
 --                             Defines refresh_monthly_revenue() and
 --                             refresh_appointment_weekly() called by seeds.sql.
---   7. seeds.sql            — platform-level seed data and the first refresh of
---                             the materialised views. Must come after step 6.
+--   7. migrations/20261205000000_drop_sync_invoice_paid_trigger/migration.sql
+--                           — dated migration that follows the baseline files. Removes
+--                             the obsolete payments->invoices trigger/function. The files
+--                             above no longer create them, so on this path it is a
+--                             verified no-op; it is included so both install paths run the
+--                             same dated migrations. Add LATER dated migrations here, in
+--                             timestamp order, BEFORE seeds.sql.
+--   8. migrations/20261205000100_restore_idx_inv_outstanding/migration.sql
+--                           — dated migration: restores idx_inv_outstanding on the Prisma path. Here the
+--                             index already exists from schema.sql, so it only verifies the definition.
+--   9. seeds.sql            — platform-level seed data and the first refresh of
+--                             the materialised views. Must come after step 8.
+--
+-- Equivalent path: `prisma migrate deploy` (baseline 00000000000000_init + every dated
+-- folder under database/migrations/). Both paths must end in the same schema; see README.md.
 -- =============================================================================
 
 \set ON_ERROR_STOP on
@@ -37,25 +51,31 @@
 -- script's own location, not psql's working directory. `psql -f
 -- database/setup.sql` and `cd database && psql -f setup.sql` both work.
 
-\echo '=== Step 1/7: Base schema (clinics, users, patients, appointments, billing core, …) ==='
+\echo '=== Step 1/9: Base schema (clinics, users, patients, appointments, billing core, …) ==='
 \ir schema.sql
 
-\echo '=== Step 2/7: Billing upgrade (packages, package enrollments, insurance claims) ==='
+\echo '=== Step 2/9: Billing upgrade (packages, package enrollments, insurance claims) ==='
 \ir billing_upgrade.sql
 
-\echo '=== Step 3/7: Multi-doctor (chairs, doctor_availabilities, doctor_schedules) ==='
+\echo '=== Step 3/9: Multi-doctor (chairs, doctor_availabilities, doctor_schedules) ==='
 \ir multi_doctor.sql
 
-\echo '=== Step 4/7: EHR schema (dental_charts, teeth, visits, prescriptions, …) ==='
+\echo '=== Step 4/9: EHR schema (dental_charts, teeth, visits, prescriptions, …) ==='
 \ir ehr_schema.sql
 
-\echo '=== Step 5/7: Documents schema (FKs to visits from step 4) ==='
+\echo '=== Step 5/9: Documents schema (FKs to visits from step 4) ==='
 \ir documents_schema.sql
 
-\echo '=== Step 6/7: Stored procedures, triggers, materialised views and refresh functions ==='
+\echo '=== Step 6/9: Stored procedures, triggers, materialised views and refresh functions ==='
 \ir stored_procedures.sql
 
-\echo '=== Step 7/7: Seed system data and initial MV refresh ==='
+\echo '=== Step 7/9: Dated migrations that follow the baseline files (payment trigger removal) ==='
+\ir migrations/20261205000000_drop_sync_invoice_paid_trigger/migration.sql
+
+\echo '=== Step 8/9: Dated migration: outstanding-invoice index (verify/restore) ==='
+\ir migrations/20261205000100_restore_idx_inv_outstanding/migration.sql
+
+\echo '=== Step 9/9: Seed system data and initial MV refresh ==='
 \ir seeds.sql
 
 \echo '=== Database setup complete (38 tables; 21 base + 4 billing upgrade + 3 multi-doctor + 8 EHR + 1 documents + 1 app_error_logs created in stored_procedures.sql section 7) ==='
