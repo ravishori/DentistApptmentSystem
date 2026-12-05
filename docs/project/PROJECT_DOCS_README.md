@@ -26,7 +26,8 @@ Repository: `D:\ravishori\DentistAptSystem` (remote `origin` = `https://github.c
 | File | Role |
 |---|---|
 | `AGENTS.md` | Repository governance; mandatory feature-status discipline; safety rules; **modular feature-development discipline (§6)**. |
-| `docs/PROJECT_FEATURE_STATUS.md` | Evidence-based feature status (A1–P5). Authoritative for verification state. |
+| `docs/PROJECT_FEATURE_STATUS.md` | **Canonical feature tracker** (A1–P5; the only one — do not create another). Evidence-based; authoritative for verification state. §3A classifies every feature on two independent axes (implementation, verification); the maintenance rule is in `AGENTS.md` §1. |
+| `docs/project/DENTALEASE_MASTER_PROGRESS_REPORT.md` (+ `_DEVELOPMENT_PROGRESS_LOG.md`, `_VERIFICATION_EVIDENCE.md`) | **Canonical project-level progress reporting** (metrics, workstreams, security/release readiness, dev history, test register). Summarises the feature tracker; does not replace it. Maintenance rule: `AGENTS.md` §1. |
 | `ARCHITECTURE.md` | Technical architecture (modules, schema, APIs, multi-tenancy, scaling, security). |
 | `database/schema.prisma` | Authoritative data model. |
 | `database/README.md` | DDL file inventory, bootstrap procedure, canonical-type divergences, `pg_dump` cheat-sheet. |
@@ -63,3 +64,4 @@ In case of conflict between the documents above, the precedence for DentalEase v
 | 2026-11-22 | Added DentalEase v1.0 controlled documents (BRD, FRD, RBAC, clinical workflow, financial workflow, NFR-security, production acceptance). Noted conflict with imported `MASTER_PROJECT_TRACKER.md`. Documentation-only. | Documentation agent |
 | 2026-11-22 | Rev 1.1 amendments applied to all seven controlled documents per owner-approved **DentalEase v1.0 — Owner Decision Record** (items A1–D21): two-primary-role model + ownership attribute, dentist approval gate on every booking, TreatmentSession as separate artefact, split payments, separate receipts, configurable GST, configurable discount limits, dentist-approved refunds; insurance and treatment packages moved to OOS. Prior document history preserved per `DEVELOPMENT_DOCUMENTATION_POLICY.md`. **No code, migration, route, data or branch change.** | Documentation agent |
 | 2026-11-29 | Added `docs/features/` index entry and companion rows for `database/README.md`, `docs/database/*`. Added **Feature designs** section. Reflects the new modular-feature discipline in `AGENTS.md` §6: new feature work drops a design doc here first, reuses the standing standards, and PR reviews cover the diff only (no repo-wide re-audits). First design: Advanced Dental Charting. **Documentation only.** | Documentation agent |
+| 2026-12-05 | Identified `docs/PROJECT_FEATURE_STATUS.md` as the canonical feature tracker (two-axis classification in §3A; maintenance rule in `AGENTS.md` §1). Documentation-only. | Documentation agent |

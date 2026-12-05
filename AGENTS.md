@@ -11,6 +11,16 @@ How to apply it:
 - Add a row to "Change history" and refresh the counts table, the test/build results and the latest verified commit.
 - Never delete a risk or blocker to make the report look better; remove it only when it is actually resolved and say how.
 
+Two-axis rule (implementation and verification are tracked separately in report §3A; this is the permanent maintenance workflow). When work materially changes a feature:
+- Identify the affected feature ID(s) and edit only those rows; do not touch unrelated features. If the feature status is unaffected, make no tracker edit.
+- Change the **implementation** class (FULLY / PARTIALLY IMPLEMENTED, NOT IMPLEMENTED, NOT ASSESSED) only when functionality changes. Finishing the coding is not completion: do not mark FULLY IMPLEMENTED while the row still lists a defect or missing scope.
+- Change the **verification** class (FULLY / PARTIALLY VERIFIED, NOT VERIFIED, BLOCKED / OWNER DECISION REQUIRED) only when new evidence supports it, and name the evidence type (unit, mocked HTTP, database-backed, live API, browser; production is a separate claim and never implied). A higher test count alone never upgrades verification; mock tests are not real-API verification.
+- Record completed work, outstanding work, test results and limitations, known defects and owner decisions in the row, and update its last-reviewed date.
+- Keep historical limitations and blockers unless evidence shows they are resolved, and say how. Keep the tracker a status record, not a test log: put detailed output in the change-history row or a linked document.
+- Recompute the §3 and §3A counts after any status change. Existing feature IDs and terminology are preserved; new features get new IDs.
+
+Reporting-maintenance rule (master reports: `docs/project/DENTALEASE_MASTER_PROGRESS_REPORT.md`, `..._DEVELOPMENT_PROGRESS_LOG.md`, `..._VERIFICATION_EVIDENCE.md`). After each authorised phase, in order: (1) update implementation status in the tracker only if functionality changed; (2) update verification only with new evidence; (3) append a dated entry to the development log; (4) append test/build results (command, exact result, evidence type, environment, limitation) to the verification register; (5) recompute workstream and feature metrics in the master report; (6) record new defects and owner decisions; (7) refresh the master report summary and priorities. Writing code is not progress: do not raise any figure for uncommitted or untested work. Corrections are new, traceable entries, never silent edits. Do not re-audit every feature each time; touch only affected rows. Never publish a combined or averaged completion number.
+
 Enforcement: this is a written rule plus an optional local check. `node scripts/check-feature-status.mjs --base origin/main` (also `npm run check:feature-status`) fails when feature-defining files changed but the report did not. To run it before every commit: `git config core.hooksPath .githooks`. There is **no CI** in this repository yet, so nothing blocks a push automatically, and the check only proves the report file was touched, not that it is correct. Reviewers must read the report diff.
 
 ## 2. Frontend verification builds
