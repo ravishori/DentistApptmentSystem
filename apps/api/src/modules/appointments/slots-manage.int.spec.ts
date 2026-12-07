@@ -12,9 +12,12 @@ jest.mock('../../prisma/prisma.service', () => ({ PrismaService: class {} }), { 
 import { PrismaClient } from '@prisma/client';
 import { AppointmentsService } from './appointments.service';
 import { SlotsService } from './slots.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('Slot manager and appointment UI actions on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
@@ -26,6 +29,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
   let free: string, booked: string, blocked: string, spare: string;
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mkClinic = (n: string) => prisma.clinic.create({ data: { name: n, slug: n + Date.now(), email: n + Date.now() + '@slotmgr.test' } as any });
     c1 = (await mkClinic('sma')).id;
     c2 = (await mkClinic('smb')).id;

@@ -9,9 +9,12 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { WhatsappService } from './whatsapp.service';
 import { PublicBookingService } from './public-booking.service';
 import { AppointmentsService } from '../appointments/appointments.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('route security on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
@@ -25,6 +28,7 @@ d('route security on PostgreSQL', () => {
     prisma.patient.create({ data: { clinicId, patientCode: `${tag}-${stamp}`, fullName: tag, phone, waOptIn } as any });
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     A = (await prisma.clinic.create({ data: { name: 'rsA', slug: `rsa${stamp}`, email: `rsa${stamp}@r.test` } as any })).id;
     B = (await prisma.clinic.create({ data: { name: 'rsB', slug: `rsb${stamp}`, email: `rsb${stamp}@r.test` } as any })).id;
     docA = (await prisma.user.create({ data: { clinicId: A, email: `da${stamp}@r.test`, passwordHash: 'x', fullName: 'Dr A', role: 'dentist' } as any })).id;

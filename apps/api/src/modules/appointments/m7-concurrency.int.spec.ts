@@ -11,9 +11,12 @@ jest.mock('../../prisma/prisma.service', () => ({ PrismaService: class {} }), { 
 
 import { PrismaClient } from '@prisma/client';
 import { AppointmentsService } from './appointments.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('M7 concurrency on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
@@ -24,6 +27,7 @@ d('M7 concurrency on PostgreSQL', () => {
   const slotIds: string[] = [];
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mkClinic = (n: string) => prisma.clinic.create({ data: { name: n, slug: n + Date.now(), email: n + Date.now() + '@m7.test' } as any });
     c1 = (await mkClinic('m7a')).id;
     c2 = (await mkClinic('m7b')).id;

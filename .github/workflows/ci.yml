@@ -1,0 +1,250 @@
+# Pull-request CI baseline (Continuous Testing phase 1).
+# Pull requests only. No deployment, publishing, production access or repository secrets: the only credentials in this file are
+# the throw-away user/password of the job-local PostgreSQL service container (it exists for the duration of one job and is discarded).
+# Never set FEATURE_STATUS_SKIP here (the feature-tracker job fails if it is set).
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CI: "1"
+  NODE_VERSION: "20"                 # Dockerfiles use node:20; package.json engines: >=20
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  typecheck:
+    name: typecheck (api + web)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install workspace dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Generate Prisma client
+        run: npx prisma generate --schema=database/schema.prisma
+      # ts-jest runs with diagnostics off, so this job is the only type gate.
+      - name: tsc api (tsconfig.json)
+        run: npx tsc --noEmit -p apps/api/tsconfig.json
+      - name: tsc api (tsconfig.build.json)
+        run: npx tsc --noEmit -p apps/api/tsconfig.build.json
+      - name: tsc web
+        run: npx tsc --noEmit -p apps/web/tsconfig.json
+
+  api-unit:
+    name: api-unit (jest, no database)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate --schema=database/schema.prisma
+      # Jest runs ONCE. patients-rbac.http.spec.ts is a recorded intermittent failure (PatientsService cannot resolve CacheService when the
+      # virtual jest.mock of cache.service loses a module-load race; it passes alone). It is NOT retried and NOT suppressed: if it fails,
+      # this job fails until the root cause is fixed under a separate approval.
+      - name: Run API jest suites (once; no retries)
+        working-directory: apps/api
+        run: npx jest --ci --json --outputFile="$RUNNER_TEMP/api-jest.json"
+      # Skips must be explicit: with no database only the DB-backed (*.int.spec.ts) bodies may skip (they run in api-db-integration).
+      # No other skip is allowed in this scope (the allow-list below is empty). Any other skipped/todo test is a hidden skip and fails the job.
+      - name: Fail on hidden skips and print the skip summary
+        env:
+          ALLOWED_SKIP_SPECS: ""
+        run: |
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.env.RUNNER_TEMP + "/api-jest.json", "utf8"));
+            const allowed = (process.env.ALLOWED_SKIP_SPECS || "").split(/\s+/).filter(Boolean);
+            let skippedInt = 0, skippedDriver = 0; const hidden = [];
+            for (const s of r.testResults) {
+              const n = s.name.split(String.fromCharCode(92)).join("/").replace(/^.*\/apps\/api\/src\//, ""); const isInt = /\.int\.spec\.ts$/.test(n);
+              const p = (s.assertionResults || []).filter((t) => ["pending", "skipped", "todo", "disabled"].includes(t.status)).length;
+              if (isInt) skippedInt += p; else if (allowed.includes(n)) skippedDriver += p; else if (p) hidden.push(n + " (" + p + ")");
+            }
+            console.log("suites: " + r.numPassedTestSuites + " passed, " + r.numFailedTestSuites + " failed, " + r.numTotalTestSuites + " total");
+            console.log("tests: " + r.numPassedTests + " passed, " + r.numFailedTests + " failed, " + r.numPendingTests + " skipped");
+            console.log("skipped inside *.int.spec.ts (run by api-db-integration): " + skippedInt);
+            console.log("skipped by design in the time-zone driver spec: " + skippedDriver);
+            if (hidden.length) { console.log("::error::hidden skips: " + hidden.join(", ")); process.exit(1); }
+          '
+
+  web-test:
+    name: web-test (jest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Run web jest suites
+        working-directory: apps/web
+        run: npx jest --ci
+
+  web-build:
+    name: web-build (next build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Next.js production build   # next/font/google downloads Inter and Fraunces: needs outbound network
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:3001
+        run: npx next build
+
+  feature-tracker:
+    name: feature-tracker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          fetch-depth: 0               # the check diffs <base>...HEAD
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Refuse the skip switch
+        run: |
+          if [ -n "${FEATURE_STATUS_SKIP:-}" ]; then echo "::error::FEATURE_STATUS_SKIP must never be set in CI"; exit 1; fi
+      - name: Validate the feature tracker against the PR base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          case "$BASE_REF" in *[!A-Za-z0-9._/-]*|"") echo "::error::unexpected base ref"; exit 1;; esac
+          git rev-parse --verify "origin/$BASE_REF" >/dev/null
+          node scripts/check-feature-status.mjs --base "origin/$BASE_REF"
+
+  api-db-integration:
+    name: api-db-integration (disposable PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:                         # job-local, discarded with the job; never a shared or production database
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_disposable
+          POSTGRES_PASSWORD: ci-disposable-not-a-secret
+          POSTGRES_DB: postgres
+          PGPORT: 55432                 # the SERVER must listen on 55432: the identity checks compare inet_server_port() with 55432
+        ports:
+          - 55432:55432                 # npm run test:api:db is hard-wired to 127.0.0.1:55432
+        options: >-
+          --health-cmd "pg_isready -U ci_disposable -p 55432"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate --schema=database/schema.prisma
+      - name: Ensure psql is available
+        run: |
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          psql --version
+      - name: Verify the service is the disposable cluster on 55432
+        env:
+          PGPASSWORD: ci-disposable-not-a-secret
+        run: psql -w -h 127.0.0.1 -p 55432 -U ci_disposable -d postgres -At -c "select inet_server_port(), current_user, version() is not null"
+      - name: npm run test:api:db (fresh database, migrations replayed, only that database dropped)
+        env:
+          TEST_DB_USER: ci_disposable
+          TEST_DB_PASS: ci-disposable-not-a-secret
+        run: |
+          set -o pipefail
+          npm run test:api:db 2>&1 | tee "$RUNNER_TEMP/db-run.log"
+      # The script exits 0 for "PASS with known failures". CI is stricter: no failure is allowed (the known-failure allow-list is empty), no suite may be
+      # skipped or blocked, the number of DB-backed suites may not shrink, and the database must have been dropped.
+      - name: Gate on the run summary (known failures reported, anything else fails)
+        env:
+          EXPECTED_MIN_DB_SUITES: "9"             # the nine integration specs in this scope (modules not yet committed are not run)
+          ALLOWED_KNOWN: ""                 # empty: no known failures; add an entry only together with a tracker entry
+          EXPECTED_FAILED: "0"              # reminder-dedupe fixtures fixed 2026-12-07 (57 passed); every test must pass
+          EXPECTED_SKIPPED: "0"             # no suite in this scope is mode/permission gated
+        run: |
+          log="$RUNNER_TEMP/db-run.log"; fail=0
+          known=$(awk '/^KNOWN FAILURES/{f=1;next} /^-{20}/{f=0} f && /^  - /{print $2}' "$log" | sort -u)
+          {
+            echo "### api-db-integration"
+            grep -E '^(Database|Server|Schema|Suites|Tests|DB-backed specs|Partly skipped|Verdict|Cleanup)' "$log" || true
+            echo
+            echo "**Known failures (reported separately, tracked in docs/PROJECT_FEATURE_STATUS.md):**"
+            if [ -n "$known" ]; then echo "$known" | sed 's/^/- /'; else echo "- none"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          for k in $known; do
+            case " $ALLOWED_KNOWN " in *" $k "*) echo "::warning::known failure (recorded): $k";; *) echo "::error::unexpected failure listed as known: $k"; fail=1;; esac
+          done
+          grep -q '^NEW FAILURES' "$log" && { echo "::error::new failures or blocked suites"; fail=1; }
+          grep -q 'still skipped: none' "$log" || { echo "::error::a DB-backed suite was skipped"; fail=1; }
+          grep -Eq '^Suites : [0-9]+ passed \| 0 failed ' "$log" || { echo "::error::a suite failed"; fail=1; }
+          grep -Eq '^Suites : .* 0 blocked' "$log" || { echo "::error::a suite was blocked"; fail=1; }
+          total=$(sed -n 's/^DB-backed specs: [0-9]*\/\([0-9]*\) passed.*/\1/p' "$log")
+          [ "${total:-0}" -ge "$EXPECTED_MIN_DB_SUITES" ] || { echo "::error::only ${total:-0} DB-backed suites ran (expected >= $EXPECTED_MIN_DB_SUITES)"; fail=1; }
+          grep -q '^Cleanup: dropped .* verified gone' "$log" || { echo "::error::disposable database cleanup not verified"; fail=1; }
+          # Exact counts: zero failed and zero skipped. Any other
+          # number (more OR fewer) fails: more = a new failure hiding inside the known suite, fewer = update EXPECTED_* with the fix.
+          # Summary line: Tests  : <passed> passed | <failed> failed | <skipped> skipped   [<s> s]
+          counts=$(awk '/^Tests  :/{print $7, $6, $10, $9}' "$log")
+          [ "$counts" = "failed $EXPECTED_FAILED skipped $EXPECTED_SKIPPED" ] || { echo "::error::test counts differ from the recorded baseline (expected $EXPECTED_FAILED failed / $EXPECTED_SKIPPED skipped; got: ${counts:-none})"; fail=1; }
+          [ "$(grep -c '^Tests  :' "$log")" = "1" ] || { echo "::error::test summary line missing or duplicated"; fail=1; }
+          partly=$(grep '^Partly skipped' "$log" || true)
+          [ -z "$partly" ] || { echo "::error::unexpected partial skips: $partly"; fail=1; }
+          [ "$known" = "$ALLOWED_KNOWN" ] || { echo "::error::the known-failure suite list changed (expected only: $ALLOWED_KNOWN)"; fail=1; }
+          exit $fail
+
+  # Single aggregate result for branch protection: require ONLY this check (it fails if any job failed, was cancelled or was skipped).
+  ci-gate:
+    name: ci-gate
+    if: ${{ always() }}
+    needs: [typecheck, api-unit, web-test, web-build, feature-tracker, api-db-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = "success" ] || { echo "::error::a required job did not succeed ($r)"; exit 1; }; done
