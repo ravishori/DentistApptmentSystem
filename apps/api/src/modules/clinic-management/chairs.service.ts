@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateChairDto, UpdateChairDto } from './dto/clinic-management.dto';
+import { SchedulingActor, redactAppointments } from './scheduling-privacy';
 
 @Injectable()
 export class ChairsService {
@@ -40,7 +41,7 @@ export class ChairsService {
     return this.prisma.chair.update({ where: { id }, data: { isActive: false } });
   }
 
-  async utilization(clinicId: string, date: string) {
+  async utilization(clinicId: string, date: string, actor: SchedulingActor) {
     const d = new Date(date);
     const chairs = await this.prisma.chair.findMany({
       where:   { clinicId, isActive: true },
@@ -60,11 +61,10 @@ export class ChairsService {
       orderBy: { startTime: 'asc' },
     });
 
-    return chairs.map(chair => ({
-      chair,
-      appointments: appointments.filter(a => a.chairId === chair.id),
-      utilization:  appointments.filter(a => a.chairId === chair.id).length,
-    }));
+    return chairs.map(chair => {
+      const mine = appointments.filter(a => a.chairId === chair.id);
+      return { chair, appointments: redactAppointments(actor, mine), utilization: mine.length };
+    });
   }
 
   /** Find the next free chair for a given date + time range */

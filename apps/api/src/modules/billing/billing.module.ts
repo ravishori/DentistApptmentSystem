@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BillingController } from './billing.controller';
 import { BillingService } from './billing.service';
+import { BillingLedgerService } from './billing-ledger.service';
 import { RazorpayService } from './razorpay/razorpay.service';
 import { RazorpayWebhookController } from './razorpay/razorpay-webhook.controller';
 import { RazorpayWebhookService } from './razorpay/razorpay-webhook.service';
@@ -17,6 +18,7 @@ import { AnalyticsModule } from '../analytics/analytics.module';
   ],
   providers: [
     BillingService,
+    BillingLedgerService,
     RazorpayService,
     RazorpayWebhookService,
     PackagesService,
@@ -25,6 +27,7 @@ import { AnalyticsModule } from '../analytics/analytics.module';
   ],
   exports: [
     BillingService,
+    BillingLedgerService,
     RazorpayService,
     PackagesService,
     InsuranceService,

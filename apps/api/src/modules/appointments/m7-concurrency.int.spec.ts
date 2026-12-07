@@ -59,7 +59,7 @@ d('M7 concurrency on PostgreSQL', () => {
     await prisma.$disconnect();
   });
 
-  const book = (p: string, t = '09:00') => svc.book(c1, user, {
+  const book = (p: string, t = '09:00') => svc.book(c1, { id: user, role: 'clinic_admin' }, {
     patientId: p, dentistId: dentist, date: day, startTime: t, type: 'consultation',
   } as any);
 
@@ -77,8 +77,8 @@ d('M7 concurrency on PostgreSQL', () => {
     const a = await book(patient, '09:00');
     const b = await book(patient2, '09:30');
     const r = await Promise.allSettled([
-      svc.reschedule(c1, a.id, { date: day, startTime: '10:00' } as any, user),
-      svc.reschedule(c1, b.id, { date: day, startTime: '10:00' } as any, user),
+      svc.reschedule(c1, a.id, { date: day, startTime: '10:00' } as any, { id: user, role: 'clinic_admin' }),
+      svc.reschedule(c1, b.id, { date: day, startTime: '10:00' } as any, { id: user, role: 'clinic_admin' }),
     ]);
     expect(r.filter(x => x.status === 'fulfilled')).toHaveLength(1);
     const live = await prisma.appointment.findMany({ where: { clinicId: c1, status: { notIn: ['cancelled', 'rescheduled'] } } });
@@ -90,9 +90,9 @@ d('M7 concurrency on PostgreSQL', () => {
 
   it('cancel releases slot and allows rebooking; double cancel is rejected', async () => {
     const a = await book(patient);
-    await svc.updateStatus(c1, a.id, { status: 'cancelled', reason: 't' } as any, user);
+    await svc.updateStatus(c1, a.id, { status: 'cancelled', reason: 't' } as any, { id: user, role: 'clinic_admin' });
     expect((await prisma.appointmentSlot.findUnique({ where: { id: slotIds[0] } }))!.isBooked).toBe(false);
-    await expect(svc.updateStatus(c1, a.id, { status: 'cancelled' } as any, user)).rejects.toThrow();
+    await expect(svc.updateStatus(c1, a.id, { status: 'cancelled' } as any, { id: user, role: 'clinic_admin' })).rejects.toThrow();
     await expect(book(patient2)).resolves.toBeDefined();
   });
 
@@ -104,9 +104,9 @@ d('M7 concurrency on PostgreSQL', () => {
 
   it('tenant isolation: other clinic cannot book, cancel or reschedule', async () => {
     const a = await book(patient);
-    await expect(svc.book(c2, user, { patientId: patient, dentistId: dentist, date: day, startTime: '09:30', type: 'consultation' } as any))
+    await expect(svc.book(c2, { id: user, role: 'clinic_admin' }, { patientId: patient, dentistId: dentist, date: day, startTime: '09:30', type: 'consultation' } as any))
       .rejects.toThrow();
-    await expect(svc.updateStatus(c2, a.id, { status: 'cancelled' } as any, user)).rejects.toThrow();
-    await expect(svc.reschedule(c2, a.id, { date: day, startTime: '09:30' } as any, user)).rejects.toThrow();
+    await expect(svc.updateStatus(c2, a.id, { status: 'cancelled' } as any, { id: user, role: 'clinic_admin' })).rejects.toThrow();
+    await expect(svc.reschedule(c2, a.id, { date: day, startTime: '09:30' } as any, { id: user, role: 'clinic_admin' })).rejects.toThrow();
   });
 });

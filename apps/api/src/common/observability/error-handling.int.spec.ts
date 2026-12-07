@@ -150,7 +150,7 @@ d('database failures on PostgreSQL', () => {
 
       @Controller({ path: 'patients', version: '1' })
       class PatientsProbeController {
-        @Get(':id') one(@Param('id', ParseUUIDPipe) id: string) { return svc.findOne(clinicId, id); }
+        @Get(':id') one(@Param('id', ParseUUIDPipe) id: string) { return svc.findOne(clinicId, id, { id: 'probe', role: 'receptionist' }); }
         @Post() create(@Body() dto: any) { return svc.create(clinicId, dto); }
       }
       @Module({ controllers: [PatientsProbeController], providers: [{ provide: MetricsService, useValue: metrics }, { provide: ErrorEmailService, useValue: alerts }, { provide: APP_FILTER, useClass: HttpExceptionFilter }] })

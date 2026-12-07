@@ -24,13 +24,23 @@ export type Permission =
   | 'appointments:read'| 'appointments:write' | 'appointments:manage'
   | 'billing:read'     | 'billing:write'
   | 'treatments:read'  | 'treatments:write'
+  | 'documents:write'      // O-8 D2: upload / edit / delete patient documents (administrative types)
+  | 'clinicaldocs:write'    // O-8 D2: ADDITIONALLY required for clinical document types (xray, report, lab_result, prescription, photo). Never implies reading them.
   | 'whatsapp:send'    | 'whatsapp:broadcast'
   | 'analytics:read'
   | 'clinic:write'
   | 'users:write';
 
 export const PERMISSIONS_KEY = 'permissions';
+export const ANY_PERMISSIONS_KEY = 'permissionsAny';
 
 /** Declare one or more permissions required to access a route. */
 export const RequirePermission = (...permissions: Permission[]) =>
   SetMetadata(PERMISSIONS_KEY, permissions);
+
+/**
+ * Declare that the caller needs AT LEAST ONE of these permissions (the route is then narrowed field-by-field in the
+ * controller). Used where one route serves two kinds of caller, e.g. PATCH /patients/:id (demographics vs clinical fields).
+ */
+export const RequireAnyPermission = (...permissions: Permission[]) =>
+  SetMetadata(ANY_PERMISSIONS_KEY, permissions);

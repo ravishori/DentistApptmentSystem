@@ -335,6 +335,7 @@ CREATE TABLE users (
     is_active           BOOLEAN NOT NULL DEFAULT true,
     email_verified      BOOLEAN NOT NULL DEFAULT false,
     last_login_at       TIMESTAMPTZ,
+    activated_at        TIMESTAMPTZ,        -- E1: NULL = invited/pending, cannot sign in
     failed_login_count  SMALLINT NOT NULL DEFAULT 0,
     locked_until        TIMESTAMPTZ,
     refresh_token_hash  TEXT,               -- hashed, not plain
@@ -342,7 +343,8 @@ CREATE TABLE users (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-    CONSTRAINT users_clinic_email_unique UNIQUE (clinic_id, email)
+    CONSTRAINT users_clinic_email_unique UNIQUE (clinic_id, email),
+    CONSTRAINT users_clinic_id_id_key UNIQUE (clinic_id, id)
 );
 COMMENT ON TABLE users IS 'Clinic staff — dentists, receptionists, assistants';
 
@@ -351,6 +353,27 @@ CALL attach_updated_at('users');
 CREATE INDEX idx_users_clinic          ON users(clinic_id);
 CREATE INDEX idx_users_clinic_role     ON users(clinic_id, role) WHERE is_active = true;
 CREATE INDEX idx_users_email           ON users(email);  -- for cross-tenant login lookup
+
+-- E1: single-use staff invitations (token stored as SHA-256 hash only; one OPEN invitation per user)
+CREATE TABLE staff_invitations (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    clinic_id   UUID NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+    user_id     UUID NOT NULL,
+    token_hash  TEXT NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_sent_at TIMESTAMPTZ,
+    send_count  INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT staff_invitations_user_fk FOREIGN KEY (clinic_id, user_id) REFERENCES users (clinic_id, id) ON DELETE CASCADE,
+    CONSTRAINT staff_invitations_state_chk CHECK (NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX staff_invitations_token_hash_key ON staff_invitations (token_hash);
+CREATE UNIQUE INDEX staff_invitations_one_open_per_user ON staff_invitations (user_id) WHERE consumed_at IS NULL AND revoked_at IS NULL;
+CREATE INDEX staff_invitations_clinic_user_idx ON staff_invitations (clinic_id, user_id);
+CREATE INDEX staff_invitations_expires_idx ON staff_invitations (expires_at);
 
 -- Session table (for refresh token rotation)
 CREATE TABLE user_sessions (

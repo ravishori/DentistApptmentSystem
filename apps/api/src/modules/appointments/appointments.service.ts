@@ -12,6 +12,7 @@ import {
 import { FilterAppointmentsDto } from './dto/filter-appointments.dto';
 import { AppointmentStatus, Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
+import { SchedulingActor, assertOwnsDentist, appointmentOwnerScope, bookingResponse } from '../clinic-management/scheduling-privacy';
 
 // ── Prisma include shape reused across queries ─────────────────────────────
 const APPOINTMENT_INCLUDE = {
@@ -25,6 +26,19 @@ const APPOINTMENT_INCLUDE = {
   slot:    { select: { id: true, startTime: true, endTime: true } },
 } satisfies Prisma.AppointmentInclude;
 
+/** `HH:MM` -> `HH:MM:SS` (the canonical stored form); already-long values pass through. */
+const hms = (t: string): string => (t.length === 5 ? `${t}:00` : t);
+/** Both spellings, so a legacy slot stored as HH:MM is still found; the canonical form is HH:MM:SS. */
+const timeIn = (t: string) => ({ in: [hms(t).slice(0, 5), hms(t)] });
+/** `YYYY-MM-DD` that is a real calendar day, as a UTC-midnight Date (the `slot_date` column is a DATE). */
+function parseDay(day: string): Date {
+  const d = new Date(`${day}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(+d) || d.toISOString().slice(0, 10) !== day) {
+    throw new BadRequestException('date must be a valid YYYY-MM-DD date');
+  }
+  return d;
+}
+
 @Injectable()
 export class AppointmentsService {
   constructor(
@@ -35,7 +49,8 @@ export class AppointmentsService {
 
   // ── List / filter ─────────────────────────────────────────────────────────
 
-  async findAll(clinicId: string, filters: FilterAppointmentsDto) {
+  async findAll(clinicId: string, filters: FilterAppointmentsDto, actor: SchedulingActor) {
+    const ownerScope = appointmentOwnerScope(actor);   // fail closed; a dentist is confined to their own appointments in the query itself
     const {
       date, startDate, endDate, dentistId,
       patientId, status, type, page = 1, limit = 20,
@@ -53,6 +68,7 @@ export class AppointmentsService {
       ...(patientId && { patientId }),
       ...(status    && { status }),
       ...(type      && { type }),
+      ...ownerScope,   // LAST: overrides any client-supplied dentistId for a dentist
     };
 
     const skip = (page - 1) * limit;
@@ -79,9 +95,9 @@ export class AppointmentsService {
 
   // ── Single appointment ────────────────────────────────────────────────────
 
-  async findOne(clinicId: string, id: string) {
+  async findOne(clinicId: string, id: string, actor: SchedulingActor) {
     const appt = await this.prisma.appointment.findFirst({
-      where:   { id, clinicId },
+      where:   { id, clinicId, ...appointmentOwnerScope(actor) },   // not the dentist's own -> 404, indistinguishable from absent
       include: {
         ...APPOINTMENT_INCLUDE,
         treatments: {
@@ -99,7 +115,10 @@ export class AppointmentsService {
 
   // ── Book ─────────────────────────────────────────────────────────────────
 
-  async book(clinicId: string, bookedByUserId: string, dto: BookAppointmentDto) {
+  async book(clinicId: string, actor: SchedulingActor, dto: BookAppointmentDto) {
+    // R2-01b: a dentist books only into their own slots (403); checked before any database access.
+    assertOwnsDentist(actor, dto.dentistId);
+    const bookedByUserId = actor.id;
     // 1. Validate patient belongs to clinic
     const patient = await this.prisma.patient.findFirst({
       where: { id: dto.patientId, clinicId },
@@ -113,13 +132,13 @@ export class AppointmentsService {
     if (!dentist) throw new NotFoundException('Dentist not found');
 
     // 3. Find and lock the slot
-    const slotDate = new Date(dto.date);
+    const slotDate = parseDay(dto.date);
     const slot = await this.prisma.appointmentSlot.findFirst({
       where: {
         clinicId,
         dentistId: dto.dentistId,
         slotDate,
-        startTime: dto.startTime + ':00',  // normalise to HH:MM:SS
+        startTime: timeIn(dto.startTime),  // HH:MM:SS (canonical) or a legacy HH:MM row
         isBooked:  false,
         isBlocked: false,
       },
@@ -137,7 +156,7 @@ export class AppointmentsService {
         clinicId,
         dentistId:       dto.dentistId,
         appointmentDate: slotDate,
-        startTime:       slot.startTime,
+        startTime:       timeIn(slot.startTime),
         status:          { notIn: ['cancelled', 'no_show'] },
       },
     });
@@ -159,8 +178,8 @@ export class AppointmentsService {
           dentistId:       dto.dentistId,
           slotId:          slot.id,
           appointmentDate: slotDate,
-          startTime:       slot.startTime,
-          endTime:         slot.endTime,
+          startTime:       hms(slot.startTime),   // appointments always store HH:MM:SS (CHECK appt_start_time_fmt)
+          endTime:         hms(slot.endTime),
           type:            dto.type,
           chiefComplaint:  dto.chiefComplaint,
           estimatedCost:   dto.estimatedCost,
@@ -188,7 +207,7 @@ export class AppointmentsService {
     // 8. Emit event → WhatsApp confirmation, notification queue
     this.emitter.emit('appointment.booked', { appointment, clinicId });
 
-    return appointment;
+    return bookingResponse(actor, appointment);   // a dentist's response carries the patient id and name only
   }
 
   // ── Update status ────────────────────────────────────────────────────────
@@ -197,17 +216,20 @@ export class AppointmentsService {
     clinicId: string,
     id: string,
     dto: UpdateAppointmentStatusDto,
-    actorId: string,
+    actor: SchedulingActor,
   ) {
+    // R2-01b: ownership is enforced in the lookup, before any mutation; another dentist's appointment is a 404.
     const appt = await this.prisma.appointment.findFirst({
-      where: { id, clinicId },
+      where: { id, clinicId, ...appointmentOwnerScope(actor) },
     });
     if (!appt) throw new NotFoundException('Appointment not found');
+    const actorId = actor.id;
 
     // Guard invalid transitions
     this.assertValidTransition(appt.status, dto.status);
 
-    const data: Prisma.AppointmentUpdateInput = {
+    // Scalar fields only (updateMany cannot connect/disconnect relations): cancelledById / slotId are the FK columns.
+    const data: Prisma.AppointmentUncheckedUpdateManyInput = {
       status: dto.status,
       ...(dto.clinicalNotes && { clinicalNotes: dto.clinicalNotes }),
     };
@@ -215,36 +237,40 @@ export class AppointmentsService {
     if (dto.status === AppointmentStatus.cancelled) {
       data.cancelledAt   = new Date();
       data.cancelReason  = dto.reason;
-      data.cancelledBy   = { connect: { id: actorId } };
+      data.cancelledById = actorId;
       // appointments.slot_id is UNIQUE: detach so the freed slot can be booked again
       // (the appointment keeps its own date/time for history)
-      data.slot          = { disconnect: true };
-
+      data.slotId        = null;
     }
 
+    // Compare-and-set: the write succeeds only if the appointment still has the status that was validated above, so two
+    // competing transitions cannot both win (the loser gets 409 and releases nothing). The slot release is in the same
+    // transaction and only runs after this update has matched exactly one row.
     const updated = await this.prisma.$transaction(async (tx) => {
-      const u = await tx.appointment.update({
-        where:   { id },
+      const won = await tx.appointment.updateMany({
+        where: { id, clinicId, status: appt.status },
         data,
-        include: APPOINTMENT_INCLUDE,
       });
-      // Cancellation releases the slot atomically with the status change
+      if (won.count !== 1) {
+        throw new ConflictException('The appointment status changed while this request was being processed; reload and try again');
+      }
       if (dto.status === AppointmentStatus.cancelled && appt.slotId) {
-        await tx.appointmentSlot.update({
-          where: { id: appt.slotId },
+        await tx.appointmentSlot.updateMany({
+          where: { id: appt.slotId, clinicId },
           data:  { isBooked: false },
         });
       }
-      return u;
+      return tx.appointment.findFirstOrThrow({ where: { id, clinicId }, include: APPOINTMENT_INCLUDE });
     });
 
+    // Post-commit side effects must never turn a committed change into a failed request.
     if (dto.status === AppointmentStatus.cancelled && appt.slotId) {
       const dateStr = dayjs(appt.appointmentDate).format('YYYY-MM-DD');
-      await this.cache.del(CacheService.keys.slots(clinicId, appt.dentistId, dateStr));
+      try { await this.cache.del(CacheService.keys.slots(clinicId, appt.dentistId, dateStr)); } catch { /* the cache expires on its own */ }
     }
 
     // Emit event → automation
-    this.emitter.emit(`appointment.${dto.status}`, { appointment: updated, clinicId });
+    try { this.emitter.emit(`appointment.${dto.status}`, { appointment: updated, clinicId }); } catch { /* listeners are best-effort (the committed change stands) */ }
 
     return updated;
   }
@@ -255,12 +281,13 @@ export class AppointmentsService {
     clinicId: string,
     id: string,
     dto: RescheduleAppointmentDto,
-    actorId: string,
+    actor: SchedulingActor,
   ) {
     const original = await this.prisma.appointment.findFirst({
-      where: { id, clinicId },
+      where: { id, clinicId, ...appointmentOwnerScope(actor) },
     });
     if (!original) throw new NotFoundException('Appointment not found');
+    const actorId = actor.id;
     if (!['scheduled', 'confirmed'].includes(original.status)) {
       throw new BadRequestException('Only scheduled or confirmed appointments can be rescheduled');
     }
@@ -269,8 +296,8 @@ export class AppointmentsService {
       where: {
         clinicId,
         dentistId: original.dentistId,
-        slotDate:  new Date(dto.date),
-        startTime: dto.startTime + ':00',
+        slotDate:  parseDay(dto.date),
+        startTime: timeIn(dto.startTime),
         isBooked:  false,
         isBlocked: false,
       },
@@ -317,8 +344,8 @@ export class AppointmentsService {
           dentistId:          original.dentistId,
           slotId:             newSlot.id,
           appointmentDate:    new Date(dto.date),
-          startTime:          newSlot.startTime,
-          endTime:            newSlot.endTime,
+          startTime:          hms(newSlot.startTime),
+          endTime:            hms(newSlot.endTime),
           type:               original.type,
           chiefComplaint:     original.chiefComplaint,
           estimatedCost:      original.estimatedCost,
@@ -348,7 +375,8 @@ export class AppointmentsService {
 
   // ── Today's schedule ─────────────────────────────────────────────────────
 
-  async todaySchedule(clinicId: string, dentistId?: string) {
+  async todaySchedule(clinicId: string, dentistId: string | undefined, actor: SchedulingActor) {
+    const ownerScope = appointmentOwnerScope(actor);
     const today = dayjs().format('YYYY-MM-DD');
     return this.prisma.appointment.findMany({
       where: {
@@ -356,6 +384,7 @@ export class AppointmentsService {
         appointmentDate: new Date(today),
         status: { notIn: [AppointmentStatus.cancelled] },
         ...(dentistId && { dentistId }),
+        ...ownerScope,   // LAST: a dentist's own id always wins over a client-supplied dentistId
       },
       include: APPOINTMENT_INCLUDE,
       orderBy: { startTime: 'asc' },

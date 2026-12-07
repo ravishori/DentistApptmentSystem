@@ -3,6 +3,7 @@ jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ payments: { fe
 
 import * as crypto from 'crypto';
 import { RazorpayService } from './razorpay.service';
+import { BillingLedgerService } from '../billing-ledger.service';
 import { RazorpayWebhookService } from './razorpay-webhook.service';
 
 const SECRET = 'whsec_unit_test_value';
@@ -11,7 +12,7 @@ const sign = (raw: Buffer, secret = SECRET) => crypto.createHmac('sha256', secre
 function setup(opts: { prismaInvoice?: any } = {}) {
   const config: any = { get: (k: string) => (k === 'razorpay.webhookSecret' ? SECRET : undefined) };
   const prisma: any = { invoice: { findUnique: async () => opts.prismaInvoice ?? { patientId: 'p1' } }, payment: { findFirst: async () => null } };
-  const razorpay = new RazorpayService(prisma, config, { emit: jest.fn() } as any);
+  const razorpay = new RazorpayService(prisma, config, { emit: jest.fn() } as any, new BillingLedgerService(prisma));
   const record = jest.spyOn(razorpay, 'recordSuccessfulPayment').mockResolvedValue({} as any);
   const refund = jest.spyOn(razorpay, 'recordRefund').mockResolvedValue(undefined);
   const svc = new RazorpayWebhookService(razorpay, prisma);

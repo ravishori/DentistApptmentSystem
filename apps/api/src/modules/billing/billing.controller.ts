@@ -25,6 +25,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import { ClinicId, UserId } from '../../common/decorators/current-user.decorator';
 import { AppRequest } from '../../common/types/request.types';
+import { redactBillingContact } from './billing-privacy';
 import { RevenueAccessGuard } from '../analytics/revenue/revenue-access.guard';
 import { RevenueAccessService } from '../analytics/revenue/revenue-access.service';
 import { redactBillingStats } from '../analytics/revenue/financial-redaction';
@@ -50,17 +51,18 @@ export class BillingController {
 
   @Get('invoices')
   @ApiOperation({ summary: 'List invoices with optional status / patient filter' })
-  findAll(@ClinicId() clinicId: string, @Query() dto: FilterInvoicesDto) {
-    return this.billingService.findAll(clinicId, dto);
+  async findAll(@ClinicId() clinicId: string, @Req() req: AppRequest, @Query() dto: FilterInvoicesDto) {
+    return redactBillingContact(req.user?.role, await this.billingService.findAll(clinicId, dto, req.user));
   }
 
   @Get('invoices/:id')
   @ApiOperation({ summary: 'Invoice detail — items, payments, balance' })
-  findOne(
+  async findOne(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.billingService.findOne(clinicId, id);
+    return redactBillingContact(req.user?.role, await this.billingService.findOne(clinicId, id, req.user));
   }
 
   @Post('invoices')
@@ -76,7 +78,7 @@ export class BillingController {
   async stats(@ClinicId() clinicId: string, @Req() req: AppRequest) {
     const stats = await this.billingService.stats(clinicId);
     // Invoice counts are operational; this-month revenue and the outstanding total are private.
-    return (await this.revenueAccess.canViewRequest(req)) ? stats : redactBillingStats(stats);
+    return (await this.revenueAccess.canViewClinicWideRequest(req)) ? stats : redactBillingStats(stats);
   }
 
   // ── Razorpay Order (in-browser checkout) ─────────────────────────────────
@@ -198,8 +200,8 @@ export class BillingController {
 
   @Get('packages/:id')
   @ApiOperation({ summary: 'Get package detail with recent enrollments' })
-  getPackage(@ClinicId() clinicId: string, @Param('id', ParseUUIDPipe) id: string) {
-    return this.packagesService.getPackage(clinicId, id);
+  async getPackage(@ClinicId() clinicId: string, @Req() req: AppRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return redactBillingContact(req.user?.role, await this.packagesService.getPackage(clinicId, id, req.user));
   }
 
   @Patch('packages/:id')
@@ -217,12 +219,13 @@ export class BillingController {
 
   @Get('enrollments')
   @ApiOperation({ summary: 'List package enrollments' })
-  listEnrollments(
+  async listEnrollments(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Query('patientId') patientId?: string,
     @Query('status') status?: string,
   ) {
-    return this.packagesService.listEnrollments(clinicId, patientId, status);
+    return redactBillingContact(req.user?.role, await this.packagesService.listEnrollments(clinicId, patientId, status, req.user));
   }
 
   @Post('enrollments')
@@ -235,11 +238,12 @@ export class BillingController {
 
   @Get('enrollments/:id')
   @ApiOperation({ summary: 'Get enrollment detail with invoices' })
-  getEnrollment(
+  async getEnrollment(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.packagesService.getEnrollment(clinicId, id);
+    return redactBillingContact(req.user?.role, await this.packagesService.getEnrollment(clinicId, id, req.user));
   }
 
   @Post('enrollments/mark-visit')
@@ -254,12 +258,13 @@ export class BillingController {
 
   @Get('insurance-claims')
   @ApiOperation({ summary: 'List insurance claims' })
-  listClaims(
+  async listClaims(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Query('patientId') patientId?: string,
     @Query('status') status?: string,
   ) {
-    return this.insuranceService.listClaims(clinicId, patientId, status);
+    return redactBillingContact(req.user?.role, await this.insuranceService.listClaims(clinicId, patientId, status, req.user));
   }
 
   @Post('insurance-claims')
@@ -272,11 +277,12 @@ export class BillingController {
 
   @Get('insurance-claims/:id')
   @ApiOperation({ summary: 'Get insurance claim detail' })
-  getClaim(
+  async getClaim(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.insuranceService.getClaim(clinicId, id);
+    return redactBillingContact(req.user?.role, await this.insuranceService.getClaim(clinicId, id, req.user));
   }
 
   @Patch('insurance-claims/:id')
@@ -336,6 +342,22 @@ export class BillingController {
     if (dto.format === ReportFormat.CSV) {
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', `attachment; filename="gst-report-${dto.from}-${dto.to}.csv"`);
+    }
+    return result;
+  }
+
+  @Get('reports/reconciliation')
+  @UseGuards(RevenueAccessGuard)
+  @ApiOperation({ summary: 'Captured gateway payments recorded but not applied to an invoice (manual reconciliation)' })
+  async getReconciliation(
+    @ClinicId() clinicId: string,
+    @Query('format') format: ReportFormat = ReportFormat.JSON,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.reportsService.getReconciliation(clinicId, format);
+    if (format === ReportFormat.CSV) {
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', 'attachment; filename="payment-reconciliation.csv"');
     }
     return result;
   }

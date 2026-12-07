@@ -67,6 +67,14 @@ export function DentalChart({ patientId, chart: initialChart, onChartUpdated, re
     </div>
   );
 
+  if (!chart.teeth?.length) {
+    return (
+      <div role="status" className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+        This patient's dental chart has no teeth yet. Reload the page; if it stays empty, contact support.
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* Chart grid */}

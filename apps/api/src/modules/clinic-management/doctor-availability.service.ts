@@ -8,6 +8,7 @@ import {
   DayOfWeek,
 } from './dto/clinic-management.dto';
 import { ChairsService } from './chairs.service';
+import { SchedulingActor, isClinicAdminRole, assertOwnsDentist, canSeePatient } from './scheduling-privacy';
 
 const DAY_MAP: Record<string, number> = {
   sunday: 0, monday: 1, tuesday: 2, wednesday: 3,
@@ -23,8 +24,9 @@ export class DoctorAvailabilityService {
 
   // ── Availability rules ────────────────────────────────────────────────────
 
-  async createAvailability(clinicId: string, dto: CreateAvailabilityDto) {
-    await this.assertDentist(clinicId, dto.dentistId);
+  async createAvailability(clinicId: string, dto: CreateAvailabilityDto, actor: SchedulingActor) {
+    await this.assertDentist(clinicId, dto.dentistId);   // 404: not in this clinic
+    assertOwnsDentist(actor, dto.dentistId);             // 403: another dentist's schedule
     this.validateTimeRange(dto.startTime, dto.endTime);
     this.validateRule(dto.startTime, dto.endTime, dto.slotMins ?? 30, dto.validFrom, dto.validUntil);
     await this.assertNoRuleOverlap(clinicId, dto.dentistId, dto.dayOfWeek, dto.startTime, dto.endTime,
@@ -46,6 +48,7 @@ export class DoctorAvailabilityService {
   }
 
   async listAvailabilities(clinicId: string, dentistId?: string) {
+    if (dentistId) await this.assertDentist(clinicId, dentistId);   // D-6 (R2-01c): an explicit dentist outside this clinic is a 404
     return this.prisma.doctorAvailability.findMany({
       where:   { clinicId, ...(dentistId && { dentistId }), isActive: true },
       include: { dentist: { select: { id: true, fullName: true } } },
@@ -53,9 +56,10 @@ export class DoctorAvailabilityService {
     });
   }
 
-  async updateAvailability(clinicId: string, id: string, dto: UpdateAvailabilityDto) {
+  async updateAvailability(clinicId: string, id: string, dto: UpdateAvailabilityDto, actor: SchedulingActor) {
     const avail = await this.prisma.doctorAvailability.findFirst({ where: { id, clinicId } });
     if (!avail) throw new NotFoundException('Availability rule not found');
+    assertOwnsDentist(actor, avail.dentistId);
 
     const startTime = dto.startTime ?? avail.startTime;
     const endTime   = dto.endTime   ?? avail.endTime;
@@ -80,16 +84,18 @@ export class DoctorAvailabilityService {
     });
   }
 
-  async deleteAvailability(clinicId: string, id: string) {
+  async deleteAvailability(clinicId: string, id: string, actor: SchedulingActor) {
     const avail = await this.prisma.doctorAvailability.findFirst({ where: { id, clinicId } });
     if (!avail) throw new NotFoundException('Availability rule not found');
+    assertOwnsDentist(actor, avail.dentistId);
     return this.prisma.doctorAvailability.update({ where: { id }, data: { isActive: false } });
   }
 
   // ── Schedule overrides ────────────────────────────────────────────────────
 
-  async createOverride(clinicId: string, dto: CreateScheduleOverrideDto) {
+  async createOverride(clinicId: string, dto: CreateScheduleOverrideDto, actor: SchedulingActor) {
     await this.assertDentist(clinicId, dto.dentistId);
+    assertOwnsDentist(actor, dto.dentistId);
     if (isNaN(new Date(dto.date).getTime())) throw new BadRequestException('Invalid date');
 
     if (dto.type === 'working') {
@@ -126,29 +132,38 @@ export class DoctorAvailabilityService {
     });
   }
 
-  async listOverrides(clinicId: string, dentistId: string, from: string, to: string) {
+  async listOverrides(clinicId: string, dentistId: string, from: string, to: string, actor: SchedulingActor) {
     this.assertDateRange(from, to);
+    await this.assertDentist(clinicId, dentistId);   // 404 for a dentist outside this clinic
+    assertOwnsDentist(actor, dentistId);             // 403 for another dentist in this clinic
+    // The free-text `reason` (leave details) is not returned: no client needs it (R2-01, O-8).
     return this.prisma.doctorSchedule.findMany({
       where: {
         clinicId,
         dentistId,
         date: { gte: new Date(from), lte: new Date(to) },
       },
+      select: { id: true, clinicId: true, dentistId: true, date: true, type: true, startTime: true, endTime: true, chairId: true },
       orderBy: { date: 'asc' },
     });
   }
 
   // ── Availability check ────────────────────────────────────────────────────
 
-  async getAvailability(clinicId: string, query: AvailabilityQueryDto) {
+  async getAvailability(clinicId: string, query: AvailabilityQueryDto, actor: SchedulingActor) {
     const { dentistId, from, to } = query;
     this.assertDateRange(from, to);
 
-    const dentists = dentistId
-      ? [await this.prisma.user.findFirst({
+    // D-6 (R2-01c): an explicitly named dentist who is not in this clinic is a 404, not an empty grid
+    const named = dentistId
+      ? await this.prisma.user.findFirst({
           where: { id: dentistId, clinicId, role: 'dentist' },
           select: { id: true, fullName: true, avatarUrl: true },
-        })]
+        })
+      : null;
+    if (dentistId && !named) throw new NotFoundException('Dentist not found');
+    const dentists = dentistId
+      ? [named]
       : await this.prisma.user.findMany({
           where:  { clinicId, role: 'dentist', isActive: true },
           select: { id: true, fullName: true, avatarUrl: true },
@@ -186,7 +201,7 @@ export class DoctorAvailabilityService {
 
       const schedule = days.map(day => {
         const dayStr = day.toISOString().split('T')[0];
-        const dow    = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][day.getDay()];
+        const dow    = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][day.getUTCDay()];   // UTC, like dayStr: never the server's local zone
 
         const override = overrides.find(o =>
           new Date(o.date).toISOString().split('T')[0] === dayStr,
@@ -218,7 +233,7 @@ export class DoctorAvailabilityService {
             isBooked:  s.isBooked,
             isBlocked: s.isBlocked,
             chairId:   s.chairId,
-            patient:   s.appointment?.patient ?? null,
+            patient:   canSeePatient(actor, dentist.id) ? (s.appointment?.patient ?? null) : null,   // dentists: occupancy only for other dentists
           }));
 
         return {
@@ -262,7 +277,7 @@ export class DoctorAvailabilityService {
 
     for (const day of days) {
       const dayStr = day.toISOString().split('T')[0];
-      const dow    = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][day.getDay()];
+      const dow    = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][day.getUTCDay()];   // UTC, like dayStr
 
       const override = overrides.find(o =>
         new Date(o.date).toISOString().split('T')[0] === dayStr,
@@ -286,7 +301,9 @@ export class DoctorAvailabilityService {
 
         const timeSlots = this.buildTimeSlots(start, end, slotMins);
 
-        for (const { startTime, endTime } of timeSlots) {
+        for (const { startTime: st, endTime: et } of timeSlots) {
+          // The database CHECK (slots_start_time_fmt) and every booking path use HH:MM:SS: persist that, never HH:MM.
+          const startTime = `${st}:00`; const endTime = `${et}:00`;
           const existing = await this.prisma.appointmentSlot.findUnique({
             where: {
               clinicId_dentistId_slotDate_startTime: {
@@ -324,12 +341,14 @@ export class DoctorAvailabilityService {
 
   // ── Doctor list ───────────────────────────────────────────────────────────
 
-  async getDoctors(clinicId: string) {
+  async getDoctors(clinicId: string, actor: SchedulingActor) {
+    // Staff email and phone are for administrators only (R2-01, O-8); scheduling needs neither.
+    const contact = isClinicAdminRole(actor?.role);
     return this.prisma.user.findMany({
       where:   { clinicId, role: 'dentist', isActive: true },
       select:  {
-        id: true, fullName: true, email: true, phone: true,
-        specialization: true, registrationNumber: true, avatarUrl: true,
+        id: true, fullName: true, ...(contact && { email: true, phone: true }),
+        specialization: true, avatarUrl: true,   // registrationNumber is not a scheduling field (R2-01b)
         availabilities: {
           where:   { isActive: true },
           orderBy: { dayOfWeek: 'asc' },
@@ -409,7 +428,7 @@ export class DoctorAvailabilityService {
     const cur = new Date(from);
     while (cur <= to) {
       days.push(new Date(cur));
-      cur.setDate(cur.getDate() + 1);
+      cur.setUTCDate(cur.getUTCDate() + 1);   // UTC: the dates are UTC midnights (YYYY-MM-DD)
     }
     return days;
   }

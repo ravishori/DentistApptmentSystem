@@ -6,22 +6,32 @@ import { patientsApi } from '@/lib/api';
 import { DocumentUploader } from '@/components/documents/DocumentUploader';
 import { DocumentGallery }  from '@/components/documents/DocumentGallery';
 import { PatientDocument }  from '@/components/documents/types';
+import { ErrorState } from '@/components/ui/error-state';
+import { useAuth } from '@/lib/auth';
+import { hasPermission } from '@/lib/permissions';
 
 export default function DocumentsPage() {
   const { id: patientId } = useParams<{ id: string }>();
 
+  const { user } = useAuth();
+  const canWrite = hasPermission(user?.role, 'documents:write');
+
   const [patient,  setPatient]  = useState<any>(null);
+  const [patientError, setPatientError] = useState<unknown>(undefined);
   const [total,    setTotal]    = useState(0);
-  const [newDocs,  setNewDocs]  = useState<PatientDocument[]>([]);
+  const [uploadedName, setUploadedName] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
   const [showUpload, setShowUpload] = useState(false);
 
-  useEffect(() => {
-    patientsApi.findOne(patientId).then(setPatient).catch(console.error);
-  }, [patientId]);
+  const loadPatient = () => {
+    setPatientError(undefined);
+    patientsApi.findOne(patientId).then(setPatient).catch((e: unknown) => setPatientError(e ?? new Error('Request failed')));
+  };
+  useEffect(loadPatient, [patientId]);
 
   const handleUploaded = (doc: PatientDocument) => {
-    setNewDocs(prev => [doc, ...prev]);
-    setTotal(t => t + 1);
+    setUploadedName(doc.fileName);
+    setRefreshKey(k => k + 1); // reload the gallery from the server so the list is the truth, not a local guess
     setShowUpload(false);
   };
 
@@ -39,7 +49,7 @@ export default function DocumentsPage() {
       </nav>
 
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div>
           <h1 className="font-display text-display text-foreground">Documents</h1>
           <p className="text-sm text-slate-500 mt-0.5">
@@ -48,38 +58,57 @@ export default function DocumentsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        {/* Mobile: Upload is a full-width primary action on top, the two links share the next row; sm+: one row as before */}
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           {/* Quick links to other patient tabs */}
           <Link
             href={`/patients/${patientId}/ehr`}
-            className="px-3 py-2 text-xs text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50"
+            className="flex-1 sm:flex-none flex items-center justify-center min-h-[44px] sm:min-h-0 px-3 py-2.5 sm:py-2 text-center text-xs text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50"
           >
             EHR Chart
           </Link>
           <Link
             href={`/patients/${patientId}/prescriptions`}
-            className="px-3 py-2 text-xs text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50"
+            className="flex-1 sm:flex-none flex items-center justify-center min-h-[44px] sm:min-h-0 px-3 py-2.5 sm:py-2 text-center text-xs text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50"
           >
             Prescriptions
           </Link>
-          <button
-            onClick={() => setShowUpload(s => !s)}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 transition-colors"
+          {canWrite && <button
+            type="button"
+            aria-expanded={showUpload}
+            onClick={() => { setUploadedName(''); setShowUpload(s => !s); }}
+            className="order-first sm:order-none w-full sm:w-auto justify-center flex items-center gap-2 min-h-[44px] sm:min-h-0 px-4 py-2.5 sm:py-2 text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 transition-colors"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
             </svg>
             {showUpload ? 'Cancel' : 'Upload'}
-          </button>
+          </button>}
         </div>
       </div>
+
+      {patientError !== undefined && (
+        <ErrorState error={patientError} title="Could not load the patient" compact onRetry={loadPatient} />
+      )}
+
+      {!canWrite && (
+        <p role="note" className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-600">
+          View only: your role can open documents but not upload, edit or delete them.
+        </p>
+      )}
+
+      {uploadedName && (
+        <p role="status" className="rounded-xl border border-green-200 bg-green-50 px-4 py-2 text-sm text-green-800">
+          Uploaded “{uploadedName}”.
+        </p>
+      )}
 
       {/* Storage stats strip */}
       <StorageStrip total={total} />
 
       {/* Upload panel */}
-      {showUpload && (
+      {canWrite && showUpload && (
         <DocumentUploader
           patientId={patientId}
           onUploaded={handleUploaded}
@@ -90,6 +119,8 @@ export default function DocumentsPage() {
       <DocumentGallery
         patientId={patientId}
         onTotalChange={setTotal}
+        canWrite={canWrite}
+        refreshKey={refreshKey}
       />
     </div>
   );

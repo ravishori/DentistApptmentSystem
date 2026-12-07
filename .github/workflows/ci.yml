@@ -199,10 +199,14 @@ jobs:
       # skipped or blocked, the number of DB-backed suites may not shrink, and the database must have been dropped.
       - name: Gate on the run summary (known failures reported, anything else fails)
         env:
-          EXPECTED_MIN_DB_SUITES: "9"             # the nine integration specs in this scope (modules not yet committed are not run)
+          EXPECTED_MIN_DB_SUITES: "23"            # every *.int.spec.ts under apps/api/src (23 at O-8 sign-off). The runner globs them, so a new spec is picked up automatically; this floor stops specs silently disappearing
           ALLOWED_KNOWN: ""                 # empty: no known failures; add an entry only together with a tracker entry
           EXPECTED_FAILED: "0"              # reminder-dedupe fixtures fixed 2026-12-07 (57 passed); every test must pass
-          EXPECTED_SKIPPED: "0"             # no suite in this scope is mode/permission gated
+          # Skip accounting (O-8 D3). NO blanket allowance: the ONLY skips that may occur are the explicitly approved ones below, matched by suite name AND count.
+          # billing-ledger.int.spec.ts: its 3 "characterisation" tests run only in LEDGER_TEST_MODE=baseline (the pre-migration schema with trigger trg_payments_sync_invoice).
+          # CI always replays every migration, so the schema is "migrated" and those 3 are genuinely not applicable. Any other skip, or a different count, fails.
+          APPROVED_PARTIAL_SKIPS: "billing-ledger.int.spec.ts (3)"
+          EXPECTED_SKIPPED: "3"             # must equal the sum of APPROVED_PARTIAL_SKIPS
         run: |
           log="$RUNNER_TEMP/db-run.log"; fail=0
           known=$(awk '/^KNOWN FAILURES/{f=1;next} /^-{20}/{f=0} f && /^  - /{print $2}' "$log" | sort -u)
@@ -229,8 +233,8 @@ jobs:
           counts=$(awk '/^Tests  :/{print $7, $6, $10, $9}' "$log")
           [ "$counts" = "failed $EXPECTED_FAILED skipped $EXPECTED_SKIPPED" ] || { echo "::error::test counts differ from the recorded baseline (expected $EXPECTED_FAILED failed / $EXPECTED_SKIPPED skipped; got: ${counts:-none})"; fail=1; }
           [ "$(grep -c '^Tests  :' "$log")" = "1" ] || { echo "::error::test summary line missing or duplicated"; fail=1; }
-          partly=$(grep '^Partly skipped' "$log" || true)
-          [ -z "$partly" ] || { echo "::error::unexpected partial skips: $partly"; fail=1; }
+          partly=$(sed -n 's/^Partly skipped (mode\/permission gated): //p' "$log")
+          [ "$partly" = "$APPROVED_PARTIAL_SKIPS" ] || { echo "::error::partial skips differ from the approved list (expected: $APPROVED_PARTIAL_SKIPS; got: ${partly:-none})"; fail=1; }
           [ "$known" = "$ALLOWED_KNOWN" ] || { echo "::error::the known-failure suite list changed (expected only: $ALLOWED_KNOWN)"; fail=1; }
           exit $fail
 

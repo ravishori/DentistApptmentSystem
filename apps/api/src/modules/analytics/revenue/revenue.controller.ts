@@ -47,6 +47,7 @@ export class RevenueController {
     const canView = await this.access.canView(v);
     return {
       canView,
+      canViewClinicWide: await this.access.canViewClinicWide(v),   // O-8: a dentist's grant covers own-scope figures only
       canManage:       this.access.canManage(v),
       showOnDashboard: canView ? await this.access.showOnDashboard(v) : false,
     };

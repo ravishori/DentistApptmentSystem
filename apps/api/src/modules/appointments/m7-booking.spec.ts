@@ -15,7 +15,7 @@ function makeDb() {
   const slots: any[] = [mkSlot('s1', '09:00:00', '09:30:00'), mkSlot('s2', '09:30:00', '10:00:00')];
   const appts: any[] = [];
   const match = (o: any, w: any) => Object.entries(w).every(([k, v]) =>
-    v === undefined || (v instanceof Date ? +o[k] === +v : typeof v === 'object' && v !== null ? true : o[k] === v));
+    v === undefined || (v instanceof Date ? +o[k] === +v : typeof v === 'object' && v !== null ? (('in' in v) ? (v as any).in.includes(o[k]) : true) : o[k] === v));   // `in` is real now: slot times are looked up as HH:MM or HH:MM:SS
   const api: any = {
     patient: {
       findFirst: async ({ where }: any) => (where.clinicId === 'c1' ? { id: where.id } : null),
@@ -32,14 +32,21 @@ function makeDb() {
       update: async ({ where, data }: any) => Object.assign(slots.find(s => s.id === where.id), data),
     },
     appointment: {
-      findFirst: async ({ where }: any) => appts.find(a => a.id === where.id && a.clinicId === where.clinicId)
-        ?? (where.id ? null : null),
+      // returns a COPY, like a real database read (the service keeps using the row it read after the update changed the stored one)
+      findFirst: async ({ where }: any) => { const r = appts.find(a => a.id === where.id && a.clinicId === where.clinicId); return r ? { ...r } : null; },
       create: async ({ data }: any) => {
         const a = { id: 'a' + (appts.length + 1), status: 'scheduled', ...data };
         appts.push(a);
         return a;
       },
       update: async ({ where, data }: any) => Object.assign(appts.find(a => a.id === where.id), data),
+      // compare-and-set used by updateStatus (conditions: id, clinicId, status) and the re-read after it
+      updateMany: async ({ where, data }: any) => {
+        const hit = appts.filter(a => Object.entries(where).every(([k, v]) => a[k] === v));
+        hit.forEach(a => Object.assign(a, data));
+        return { count: hit.length };
+      },
+      findFirstOrThrow: async ({ where }: any) => appts.find(a => Object.entries(where).every(([k, v]) => a[k] === v)),
     },
     $transaction: async (fn: any) => fn(api),
   };
@@ -54,58 +61,58 @@ describe('M7 booking consistency', () => {
   it('concurrent bookings of the same slot: exactly one wins', async () => {
     const { api } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const r = await Promise.allSettled([svc.book('c1', 'u1', dto()), svc.book('c1', 'u2', dto())]);
+    const r = await Promise.allSettled([svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto()), svc.book('c1', { id: 'u2', role: 'clinic_admin' }, dto())]);
     expect(r.filter(x => x.status === 'fulfilled')).toHaveLength(1);
     expect(r.filter(x => x.status === 'rejected')).toHaveLength(1);
   });
 
   it('rejects other-tenant booking', async () => {
     const { api } = makeDb();
-    await expect(new AppointmentsService(api, cache, emitter).book('c2', 'u', dto())).rejects.toThrow(/not found/i);
+    await expect(new AppointmentsService(api, cache, emitter).book('c2', { id: 'u', role: 'clinic_admin' }, dto())).rejects.toThrow(/not found/i);
   });
 
   it('cancel releases slot; slot can be rebooked', async () => {
     const { api, slots, appts } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const a = await svc.book('c1', 'u1', dto());
+    const a = await svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto());
     expect(slots[0].isBooked).toBe(true);
-    await svc.updateStatus('c1', a.id, { status: 'cancelled', reason: 'x' } as any, 'u1');
+    await svc.updateStatus('c1', a.id, { status: 'cancelled', reason: 'x' } as any, { id: 'u1', role: 'clinic_admin' });
     expect(slots[0].isBooked).toBe(false);
-    expect(appts.find((x) => x.id === a.id).slot).toEqual({ disconnect: true });
-    await expect(svc.book('c1', 'u1', dto())).resolves.toBeDefined();
+    expect(appts.find((x) => x.id === a.id).slotId).toBeNull();   // detached (slot_id is UNIQUE)
+    await expect(svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto())).resolves.toBeDefined();
   });
 
   it('reschedule moves booking: old released, new claimed', async () => {
     const { api, slots } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const a = await svc.book('c1', 'u1', dto());
-    await svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:30' } as any, 'u1');
+    const a = await svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto());
+    await svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:30' } as any, { id: 'u1', role: 'clinic_admin' });
     expect(slots.map(s => s.isBooked)).toEqual([false, true]);
   });
 
   it('reschedule into a blocked slot fails and leaves state intact', async () => {
     const { api, slots } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const a = await svc.book('c1', 'u1', dto());
+    const a = await svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto());
     slots[1].isBlocked = true;
-    await expect(svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:30' } as any, 'u1')).rejects.toThrow();
+    await expect(svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:30' } as any, { id: 'u1', role: 'clinic_admin' })).rejects.toThrow();
     expect(slots[0].isBooked).toBe(true);
   });
 
   it('reschedule to same slot rejected', async () => {
     const { api } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const a = await svc.book('c1', 'u1', dto());
-    await expect(svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:00' } as any, 'u1'))
+    const a = await svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto());
+    await expect(svc.reschedule('c1', a.id, { date: '2026-11-02', startTime: '09:00' } as any, { id: 'u1', role: 'clinic_admin' }))
       .rejects.toThrow();
   });
 
   it('other tenant cannot cancel/reschedule', async () => {
     const { api } = makeDb();
     const svc = new AppointmentsService(api, cache, emitter);
-    const a = await svc.book('c1', 'u1', dto());
-    await expect(svc.updateStatus('c2', a.id, { status: 'cancelled' } as any, 'u')).rejects.toThrow(/not found/i);
-    await expect(svc.reschedule('c2', a.id, { date: '2026-11-02', startTime: '09:30' } as any, 'u')).rejects.toThrow(/not found/i);
+    const a = await svc.book('c1', { id: 'u1', role: 'clinic_admin' }, dto());
+    await expect(svc.updateStatus('c2', a.id, { status: 'cancelled' } as any, { id: 'u', role: 'clinic_admin' })).rejects.toThrow(/not found/i);
+    await expect(svc.reschedule('c2', a.id, { date: '2026-11-02', startTime: '09:30' } as any, { id: 'u', role: 'clinic_admin' })).rejects.toThrow(/not found/i);
   });
 });
 

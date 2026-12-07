@@ -7,17 +7,22 @@ jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ payments: { fe
 
 import { PrismaClient } from '@prisma/client';
 import { RazorpayService } from './razorpay.service';
+import { BillingLedgerService } from '../billing-ledger.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('Razorpay recording on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
-  const svc = new RazorpayService(prisma as any, { get: () => undefined } as any, { emit: () => true } as any);
+  const svc = new RazorpayService(prisma as any, { get: () => undefined } as any, { emit: () => true } as any, new BillingLedgerService(prisma as any));
   let clinicId: string, otherClinicId: string, patientId: string, invoiceId: string;
   const stamp = Date.now();
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mk = (n: string) => prisma.clinic.create({ data: { name: n, slug: `${n}${stamp}`, email: `${n}${stamp}@rzp.test` } as any });
     clinicId = (await mk('rzpa')).id;
     otherClinicId = (await mk('rzpb')).id;

@@ -322,6 +322,7 @@ model Clinic {
   // Relations
   subscriptions      ClinicSubscription[]
   users              User[]
+  staffInvitations   StaffInvitation[]
   patients           Patient[]
   familyGroups       FamilyGroup[]
   slots              AppointmentSlot[]
@@ -386,6 +387,8 @@ model User {
   isActive           Boolean   @default(true)  @map("is_active")
   emailVerified      Boolean   @default(false) @map("email_verified")
   lastLoginAt        DateTime? @map("last_login_at") @db.Timestamptz(6)
+  // E1: null = the account has not completed activation (staff invited, password not yet chosen) and cannot sign in.
+  activatedAt        DateTime? @map("activated_at") @db.Timestamptz(6)
   failedLoginCount   Int       @default(0)     @map("failed_login_count")
   lockedUntil        DateTime? @map("locked_until") @db.Timestamptz(6)
   refreshTokenHash   String?   @map("refresh_token_hash")
@@ -396,13 +399,16 @@ model User {
 
   // Relations
   sessions              UserSession[]
+  staffInvitations      StaffInvitation[]      @relation("InvitedStaff")
+  invitationsCreated    StaffInvitation[]      @relation("InvitationCreatedBy")
   appointmentsAsDentist Appointment[]          @relation("DentistAppointments")
   bookedAppointments    Appointment[]          @relation("BookedByAppointments")
   cancelledAppointments Appointment[]          @relation("CancelledAppointments")
   slots                 AppointmentSlot[]
   treatmentPlans        TreatmentPlan[]
   treatments            Treatment[]
-  invoicesCreated       Invoice[]
+  invoicesCreated       Invoice[]  @relation("InvoiceCreatedBy")
+  invoicesOwned         Invoice[]  @relation("InvoiceDentist")
   paymentsRecorded      Payment[]
   assignedConversations WhatsappConversation[]
   sentMessages          WhatsappMessage[]
@@ -413,6 +419,7 @@ model User {
   scheduleOverrides     DoctorSchedule[]    @relation("DentistScheduleOverrides")
 
   @@unique([clinicId, email])
+  @@unique([clinicId, id])
   @@index([clinicId])
   @@index([clinicId, role])
   @@index([email])
@@ -756,6 +763,9 @@ model Invoice {
   patientId       String        @map("patient_id") @db.Uuid
   appointmentId   String?       @unique @map("appointment_id") @db.Uuid
   createdById     String?       @map("created_by_id") @db.Uuid
+  /// O-8 D1: the dentist who OWNS this invoice. Set from the appointment's dentist (appointment-linked) or an explicitly chosen, validated
+  /// dentist (manual). NULL = no provable owner (all historical manual invoices): hidden from dentists, visible to receptionists/admins.
+  dentistId       String?       @map("dentist_id") @db.Uuid
   invoiceNumber   String        @map("invoice_number")     // auto-generated
   invoiceDate     DateTime      @default(now()) @map("invoice_date") @db.Date
   dueDate         DateTime?     @map("due_date") @db.Date
@@ -788,7 +798,8 @@ model Invoice {
   clinic      Clinic      @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Cascade)
   appointment Appointment? @relation(fields: [appointmentId], references: [id])
-  createdBy   User?        @relation(fields: [createdById], references: [id])
+  createdBy   User?        @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
+  dentist     User?        @relation("InvoiceDentist", fields: [dentistId], references: [id])
 
   items              InvoiceItem[]
   payments           Payment[]
@@ -801,6 +812,7 @@ model Invoice {
   @@index([clinicId, patientId])
   @@index([clinicId, status])
   @@index([clinicId, dueDate])
+  @@index([clinicId, dentistId])
   @@map("invoices")
 }
 
@@ -1494,4 +1506,28 @@ model AppErrorLog {
   @@index([clinicId, occurredAt(sort: Desc)], map: "idx_err_clinic")
   @@map("app_error_logs")
   @@ignore
+}
+
+/// E1: single-use, time-limited staff invitation. Only the SHA-256 hash of the token is stored. At most one OPEN invitation
+/// (consumed_at and revoked_at both null) per user is enforced by a partial unique index that exists in SQL only (Prisma cannot express it).
+model StaffInvitation {
+  id          String    @id @default(uuid()) @db.Uuid
+  clinicId    String    @map("clinic_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt  DateTime? @map("consumed_at") @db.Timestamptz(6)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdById String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSentAt  DateTime? @map("last_sent_at") @db.Timestamptz(6)
+  sendCount   Int       @default(0) @map("send_count")
+
+  clinic    Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  user      User   @relation("InvitedStaff", fields: [clinicId, userId], references: [clinicId, id], onDelete: Cascade)
+  createdBy User?  @relation("InvitationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([clinicId, userId])
+  @@index([expiresAt])
+  @@map("staff_invitations")
 }

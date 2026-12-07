@@ -2,6 +2,9 @@
 import React, { useState, useEffect } from 'react';
 import { MedicineRow, MedicineItem } from './MedicineRow';
 import { prescriptionsApi, usersApi } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { formatDentist } from '@/lib/utils';
+import { defaultPrescriberId, selectablePrescribers } from '@/lib/prescriber';
 
 interface Props {
   patientId: string;
@@ -22,9 +25,15 @@ export function PrescriptionBuilder({ patientId, visitId, onCreated, onCancel }:
   const [templates, setTemplates] = useState<any[]>([]);
   const [saving, setSaving]       = useState(false);
   const [error, setError]         = useState('');
+  const { user } = useAuth();
+  const prescribers = selectablePrescribers(dentists, user);
 
   useEffect(() => {
-    usersApi.dentists().then(setDentists).catch(() => {});
+    usersApi.dentists().then((list) => {
+      setDentists(list);
+      // Default to the signed-in prescriber (a dentist can only prescribe in their own name).
+      setDentistId((cur) => cur || defaultPrescriberId(selectablePrescribers(list, user), user));
+    }).catch(() => {});
     prescriptionsApi.listTemplates().then(setTemplates).catch(() => {});
   }, []);
 
@@ -80,7 +89,7 @@ export function PrescriptionBuilder({ patientId, visitId, onCreated, onCancel }:
   };
 
   return (
-    <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+    <form onSubmit={handleSubmit} data-visit-id={visitId ?? ''} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
       {/* Header */}
       <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
         <div>
@@ -116,8 +125,8 @@ export function PrescriptionBuilder({ patientId, visitId, onCreated, onCancel }:
             className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Select dentist</option>
-            {dentists.map((d: any) => (
-              <option key={d.id} value={d.id}>Dr. {d.fullName}</option>
+            {prescribers.map((d: any) => (
+              <option key={d.id} value={d.id}>{formatDentist(d.fullName)}</option>
             ))}
           </select>
         </div>

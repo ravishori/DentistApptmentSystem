@@ -6,6 +6,8 @@ import dayjs from 'dayjs';
 import { claimReminder, confirmReminder, releaseReminder, ReminderStep } from './reminder-claim';
 import { twoHourWindow, isInTwoHourWindow } from './reminder-window';
 import { errText } from '../../common/observability/redaction';
+import { BackgroundFailureReporter } from '../../common/observability/background-failures';
+import { Optional } from '@nestjs/common';
 
 /**
  * RemindersService — cron-driven appointment reminder dispatcher.
@@ -23,10 +25,17 @@ export class RemindersService {
   constructor(
     private readonly prisma:  PrismaService,
     private readonly emitter: EventEmitter2,
+    @Optional() private readonly failures?: BackgroundFailureReporter,
   ) {}
 
   @Cron('0 */30 * * * *', { name: 'appointment-reminders' })
   async dispatch() {
+    // A failed tick is reported once (log + metric + critical alert, fresh correlation id) and the next success reports recovery.
+    if (this.failures) return this.failures.runCron('appointment-reminders', () => this.run());
+    return this.run();
+  }
+
+  private async run() {
     this.logger.debug('Reminder cron tick');
     // 24h reminders and follow-ups are owned by ReminderFlow / FollowupFlow, which pin delivery to the configured
     // provider with safe failover. Running them here too would let two schedulers race over the same appointment.
@@ -42,6 +51,7 @@ export class RemindersService {
       await confirmReminder(this.prisma, apptId, step);
     } catch (err) {
       await releaseReminder(this.prisma, apptId, step);
+      this.failures?.cronItemFailed('appointment-reminders');
       this.logger.error(`${step} reminder delivery failed → appt ${apptId}: ${errText(err)} (will retry)`);
     }
   }

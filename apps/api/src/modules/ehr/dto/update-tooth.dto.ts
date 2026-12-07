@@ -1,6 +1,7 @@
 import {
-  IsEnum, IsOptional, IsString, IsArray, IsNumber, Min, Max,
+  IsEnum, IsOptional, IsString, IsArray, IsInt, IsIn, IsEmpty, ArrayMinSize, ArrayMaxSize, ArrayUnique, MaxLength,
 } from 'class-validator';
+import { ALL_FDI } from '../fdi';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export enum ToothCondition {
@@ -35,28 +36,33 @@ export class UpdateToothDto {
   condition!: ToothCondition;
 
   @ApiPropertyOptional({ type: [String], enum: ToothSurface })
-  @IsOptional() @IsArray() @IsEnum(ToothSurface, { each: true })
+  @IsOptional() @IsArray() @ArrayMaxSize(6) @ArrayUnique() @IsEnum(ToothSurface, { each: true })
   affectedSurfaces?: ToothSurface[];
 
   @ApiPropertyOptional()
-  @IsOptional() @IsString()
+  @IsOptional() @IsString() @MaxLength(1000)
   notes?: string;
 
-  @ApiPropertyOptional()
-  @IsOptional() @IsString()
+  /** Not stored anywhere (the teeth table has no such column). Rejected explicitly rather than silently dropped; use `notes`. */
+  @ApiPropertyOptional({ description: 'Unsupported: rejected with 400. Use notes.' })
+  @IsEmpty({ message: 'treatmentNote is not supported; use notes' })
   treatmentNote?: string;
 }
 
 export class BulkUpdateToothDto {
   @ApiProperty({ type: [Number], description: 'FDI tooth numbers 11–48' })
-  @IsArray() @IsNumber({}, { each: true }) @Min(11, { each: true }) @Max(48, { each: true })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @ArrayUnique() @IsInt({ each: true }) @IsIn(ALL_FDI as number[], { each: true })
   fdiNumbers!: number[];
 
   @ApiProperty({ enum: ToothCondition })
   @IsEnum(ToothCondition)
   condition!: ToothCondition;
 
+  @ApiPropertyOptional({ type: [String], enum: ToothSurface })
+  @IsOptional() @IsArray() @ArrayMaxSize(6) @ArrayUnique() @IsEnum(ToothSurface, { each: true })
+  affectedSurfaces?: ToothSurface[];
+
   @ApiPropertyOptional()
-  @IsOptional() @IsString()
+  @IsOptional() @IsString() @MaxLength(1000)
   notes?: string;
 }

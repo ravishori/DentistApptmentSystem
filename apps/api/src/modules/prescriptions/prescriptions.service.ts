@@ -6,13 +6,14 @@
  */
 
 import {
-  Injectable, NotFoundException, Logger,
+  Injectable, NotFoundException, ForbiddenException, Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   CreatePrescriptionDto, CreateTemplateDto,
 } from './dto/create-prescription.dto';
 import { PdfService } from './pdf.service';
+import { ClinicalActor, assertClinicalActor, assertClinicalPatientAccess, ownClinicalScope } from '../patients/clinical-access';
 
 @Injectable()
 export class PrescriptionsService {
@@ -25,18 +26,29 @@ export class PrescriptionsService {
 
   // ── Prescriptions ─────────────────────────────────────────────────────────
 
-  async create(clinicId: string, patientId: string, dto: CreatePrescriptionDto) {
-    const patient = await this.prisma.patient.findFirst({
-      where: { id: patientId, clinicId },
-    });
-    if (!patient) throw new NotFoundException('Patient not found');
+  async create(clinicId: string, patientId: string, dto: CreatePrescriptionDto, actor: { id: string; role: string }) {
+    assertClinicalActor(actor);
+    // A dentist can only issue prescriptions in their own name (no attributing one to a colleague's registration number).
+    if (actor.role === 'dentist' && dto.dentistId !== actor.id) {
+      throw new ForbiddenException('A dentist can only issue prescriptions in their own name');
+    }
+
+    await assertClinicalPatientAccess(this.prisma as any, clinicId, patientId, actor);   // R2-01d: relationship gate (clinic-scoped 404)
 
     if (dto.visitId) {
       const visit = await this.prisma.visit.findFirst({
-        where: { id: dto.visitId, clinicId, patientId },
+        where: { id: dto.visitId, clinicId, patientId, ...ownClinicalScope(actor) },   // a dentist links only their own visit
       });
       if (!visit) throw new NotFoundException('Visit not found');
     }
+
+    // The prescriber and the template must belong to THIS clinic; the prescriber must be an active dentist/clinic admin.
+    const prescriber = await this.prisma.user.findFirst({
+      where:  { id: dto.dentistId, clinicId, isActive: true, role: { in: ['dentist', 'clinic_admin'] } },
+      select: { id: true },
+    });
+    if (!prescriber) throw new NotFoundException('Dentist not found');
+    if (dto.templateId) await this.getTemplate(clinicId, dto.templateId);
 
     const prescription = await this.prisma.prescription.create({
       data: {
@@ -75,9 +87,10 @@ export class PrescriptionsService {
     return { ...prescription, clinic };
   }
 
-  async findAll(clinicId: string, patientId: string, page = 1, limit = 20) {
+  async findAll(clinicId: string, patientId: string, page = 1, limit = 20, actor?: ClinicalActor) {
+    await assertClinicalPatientAccess(this.prisma as any, clinicId, patientId, actor);
     const skip  = (page - 1) * limit;
-    const where = { clinicId, patientId };
+    const where = { clinicId, patientId, ...ownClinicalScope(actor) };   // D6: a dentist lists only their own prescriptions
 
     const [items, total] = await Promise.all([
       this.prisma.prescription.findMany({
@@ -96,9 +109,11 @@ export class PrescriptionsService {
     return { items, total, page, limit };
   }
 
-  async findOne(clinicId: string, id: string) {
+  /** A prescription id alone never authorizes access: clinic, patient (from the route) and, for a dentist, ownership must all match. */
+  async findOne(clinicId: string, patientId: string, id: string, actor?: ClinicalActor) {
+    assertClinicalActor(actor);
     const rx = await this.prisma.prescription.findFirst({
-      where:   { id, clinicId },
+      where:   { id, clinicId, patientId, ...ownClinicalScope(actor) },
       include: {
         items:   { orderBy: { sortOrder: 'asc' } },
         patient: { select: { fullName: true, phone: true, dateOfBirth: true, age: true, gender: true } },
@@ -114,8 +129,8 @@ export class PrescriptionsService {
   }
 
   /** Generate a PDF and optionally persist the URL to the record. */
-  async generatePdf(clinicId: string, rxId: string): Promise<Buffer> {
-    const rx = await this.findOne(clinicId, rxId);
+  async generatePdf(clinicId: string, patientId: string, rxId: string, actor?: ClinicalActor): Promise<Buffer> {
+    const rx = await this.findOne(clinicId, patientId, rxId, actor);   // authorize BEFORE any PDF is built
     const pdfBuffer = await this.pdf.generatePrescriptionPdf(rx as any);
 
     // Store the URL if you later upload to S3 (stub — wire up S3Service to save pdfUrl)

@@ -7,6 +7,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CreateInvoiceDto, FilterInvoicesDto } from './dto/billing.dto';
 import { RecordManualPaymentDto } from './dto/manual-payment.dto';
 import { Prisma } from '@prisma/client';
+import { BillingLedgerService } from './billing-ledger.service';
+import { unflaggedPaymentWhere } from './reconciliation';
+import { BillingActor, assertBillingActor, invoiceOwnerScope } from './billing-privacy';
 
 @Injectable()
 export class BillingService {
@@ -15,6 +18,7 @@ export class BillingService {
     private readonly prisma:  PrismaService,
     private readonly config:  ConfigService,
     private readonly emitter: EventEmitter2,
+    private readonly ledger:  BillingLedgerService,
   ) {}
 
   private async nextInvoiceNumber(clinicId: string): Promise<string> {
@@ -30,6 +34,20 @@ export class BillingService {
       where: { id: dto.patientId, clinicId },
     });
     if (!patient) throw new NotFoundException('Patient not found');
+
+    // O-8 D1: ownership. Appointment-linked: the appointment (same clinic AND same patient) supplies the dentist. Manual: only an explicit,
+    // validated dentist of this clinic. Never inferred from the patient or from who is creating the invoice. Otherwise NULL (no owner).
+    let ownerId: string | null = null;
+    if (dto.appointmentId) {
+      const appt = await this.prisma.appointment.findFirst({ where: { id: dto.appointmentId, clinicId, patientId: dto.patientId }, select: { dentistId: true } });
+      if (!appt) throw new NotFoundException('Appointment not found');
+      if (dto.dentistId && dto.dentistId !== appt.dentistId) throw new BadRequestException('dentistId does not match the dentist of the appointment');
+      ownerId = appt.dentistId;
+    } else if (dto.dentistId) {
+      const dentist = await this.prisma.user.findFirst({ where: { id: dto.dentistId, clinicId, isActive: true, role: { in: ['dentist', 'clinic_admin'] } }, select: { id: true } });
+      if (!dentist) throw new NotFoundException('Dentist not found');
+      ownerId = dentist.id;
+    }
 
     const invoiceNumber = await this.nextInvoiceNumber(clinicId);
 
@@ -64,6 +82,7 @@ export class BillingService {
         invoiceNumber,
         patientId:      dto.patientId,
         appointmentId:  dto.appointmentId,
+        dentistId:      ownerId,
         invoiceDate:    new Date(),
         dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
         subtotal,
@@ -98,7 +117,8 @@ export class BillingService {
 
   // ── List invoices ─────────────────────────────────────────────────────────
 
-  async findAll(clinicId: string, dto: FilterInvoicesDto) {
+  async findAll(clinicId: string, dto: FilterInvoicesDto, actor: BillingActor) {
+    assertBillingActor(actor);
     const { status, patientId, page = 1, limit = 20 } = dto;
     const skip = (page - 1) * limit;
 
@@ -106,6 +126,7 @@ export class BillingService {
       clinicId,
       ...(status    && { status }),
       ...(patientId && { patientId }),
+      ...invoiceOwnerScope(actor),   // R2-01d: a dentist sees only invoices of their own appointments (spread last)
     };
 
     const [items, total] = await Promise.all([
@@ -124,9 +145,10 @@ export class BillingService {
 
   // ── Single invoice ────────────────────────────────────────────────────────
 
-  async findOne(clinicId: string, id: string) {
+  async findOne(clinicId: string, id: string, actor: BillingActor) {
+    assertBillingActor(actor);
     const invoice = await this.prisma.invoice.findFirst({
-      where:   { id, clinicId },
+      where:   { id, clinicId, ...invoiceOwnerScope(actor) },
       include: {
         items:    true,
         patient:  { select: { id: true, fullName: true, phone: true, email: true } },
@@ -143,9 +165,10 @@ export class BillingService {
     const now       = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
+    const unflagged = await unflaggedPaymentWhere(this.prisma, clinicId);
     const [thisMonthRevenue, outstanding, paidCount, pendingCount] = await Promise.all([
       this.prisma.payment.aggregate({
-        where:  { clinicId, status: 'success', paidAt: { gte: monthStart } },
+        where:  { clinicId, ...unflagged, status: 'success', paidAt: { gte: monthStart } },
         _sum:   { amount: true },
       }),
       this.prisma.invoice.aggregate({
@@ -174,82 +197,22 @@ export class BillingService {
     dto: RecordManualPaymentDto,
     userId?: string,
   ) {
-    const invoice = await this.prisma.invoice.findFirst({
-      where: { id: invoiceId, clinicId },
+    // All validation (draft/cancelled/refunded/paid, overpayment), the payment row, the invoice update and the patient balance
+    // happen in one locked transaction inside the ledger service.
+    const r = await this.ledger.recordPayment({
+      clinicId, invoiceId, source: 'manual', amount: dto.amount, method: dto.method,
+      transactionRef: dto.transactionRef, notes: dto.notes,
+      paidAt: dto.paidAt ? new Date(dto.paidAt) : undefined, recordedById: userId,
     });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    if (Number(invoice.balanceAmount) <= 0) {
-      throw new BadRequestException('Invoice is already fully paid');
-    }
-    if (dto.amount > Number(invoice.balanceAmount)) {
-      throw new BadRequestException(
-        `Amount ${dto.amount} exceeds balance ${invoice.balanceAmount}`,
-      );
-    }
-
-    const newPaid    = Number(invoice.paidAmount) + dto.amount;
-    const newBalance = Number(invoice.balanceAmount) - dto.amount;
-    const newStatus  = newBalance <= 0 ? 'paid' : 'partially_paid';
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.payment.create({
-        data: {
-          clinicId,
-          invoiceId,
-          patientId:      invoice.patientId,
-          amount:         dto.amount,
-          method:         dto.method as any,
-          status:         'success',
-          transactionRef: dto.transactionRef,
-          notes:          dto.notes,
-          paidAt:         dto.paidAt ? new Date(dto.paidAt) : new Date(),
-          recordedById:   userId,
-        },
-      });
-
-      await tx.invoice.update({
-        where: { id: invoiceId },
-        data:  {
-          paidAmount:    newPaid,
-          balanceAmount: newBalance,
-          status:        newStatus as any,
-          ...(newStatus === 'paid' && { paidAt: new Date() }),
-        },
-      });
-
-      await tx.patient.update({
-        where: { id: invoice.patientId },
-        data:  { outstandingBalance: { decrement: dto.amount } },
-      });
-    });
+    if (r.outcome !== 'applied') throw new BadRequestException('Payment could not be applied');
 
     this.emitter.emit('payment.manual', { invoiceId, clinicId, amount: dto.amount, method: dto.method });
-    return { success: true, newBalance, status: newStatus };
+    return { success: true, newBalance: r.balance, status: r.status };
   }
 
   // ── Cancel invoice ────────────────────────────────────────────────────────
 
   async cancel(clinicId: string, invoiceId: string) {
-    const invoice = await this.prisma.invoice.findFirst({
-      where: { id: invoiceId, clinicId },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    if (invoice.status === 'paid') {
-      throw new BadRequestException('Cannot cancel a paid invoice');
-    }
-
-    await this.prisma.$transaction([
-      this.prisma.invoice.update({
-        where: { id: invoiceId },
-        data:  { status: 'cancelled' },
-      }),
-      // Release the outstanding balance that was reserved when the invoice was created
-      this.prisma.patient.update({
-        where: { id: invoice.patientId },
-        data:  { outstandingBalance: { decrement: Number(invoice.balanceAmount) } },
-      }),
-    ]);
-
-    return { success: true };
+    return this.ledger.cancelInvoice(clinicId, invoiceId);
   }
 }

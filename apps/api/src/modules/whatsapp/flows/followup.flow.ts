@@ -10,6 +10,7 @@ import { WhatsappProviderPolicy } from '../whatsapp-provider.policy';
 import { WhatsappService } from '../whatsapp.service';
 import { deliverWithFailover, orderFor, rememberIfAmbiguous, ambiguityKey, DeliveryError } from '../reminder-delivery';
 import { errText } from '../../../common/observability/redaction';
+import { BackgroundFailureReporter } from '../../../common/observability/background-failures';
 
 /**
  * FOLLOW-UP FLOW
@@ -36,13 +37,19 @@ export class FollowupFlow {
     private readonly sessions: WhatsappSessionService,
     @Optional() private readonly policy?: WhatsappProviderPolicy,
     @Optional() private readonly whatsapp?: WhatsappService,
+    @Optional() private readonly failures?: BackgroundFailureReporter,
   ) {}
 
   // ── Cron: dispatch follow-ups ─────────────────────────────────────────────
   // Runs every hour. Finds appointments completed 24h ago that haven't had a follow-up.
 
   @Cron('0 0 * * * *', { name: 'followup-dispatch' })
-  async dispatch(): Promise<void> {
+  dispatch(): Promise<void> {
+    // shared reporter: fresh correlation id, one critical alert per failing tick, recovery notice
+    return this.failures ? this.failures.runCron('followup-dispatch', () => this.run()) : this.run();
+  }
+
+  private async run(): Promise<void> {
     // Eligibility is based on the appointment's SCHEDULED END, not on updated_at. updated_at is bumped by ANY write
     // (the schema.sql trigger fires on every UPDATE, including this flow's own claim/release), so it would silently push
     // a failed follow-up out of the 24–48h window and the retry would never happen.
@@ -141,6 +148,7 @@ export class FollowupFlow {
         await rememberIfAmbiguous(key, err);   // pin retries to the provider whose outcome is unknown
         await releaseReminder(this.prisma, appt.id, 'followup');   // nothing confirmed delivered → retried next run
         const tried = err instanceof DeliveryError ? err.tried.join(',') : '?';
+        this.failures?.cronItemFailed('followup-dispatch');
         this.logger.error(`Follow-up failed (tried: ${tried}) → appt ${appt.id}: ${errText(err)} — will retry`);
       }
     }

@@ -228,8 +228,10 @@ describe('structural checks: boundaries and error states exist and are wired', (
   it('mutations surface parsed errors and forms guard against double submission', () => {
     expect(read('components/appointments/book-modal.tsx')).toMatch(/describeApiError\(e, 'Booking failed'\)/);
     expect(read('components/appointments/book-modal.tsx')).toMatch(/if \(book\.isPending\) return/);
-    expect(read('app/(dashboard)/patients/page.tsx')).toMatch(/if \(saving\) return/);
-    expect(read('app/(dashboard)/patients/page.tsx')).toContain('buildPatientPayload');
-    expect(read('app/providers.tsx')).toMatch(/mutations: \{ retry: false \}/);
+    expect(read('components/patients/add-patient-modal.tsx')).toMatch(/if \(saving\) return/);
+    expect(read('components/patients/add-patient-modal.tsx')).toContain('buildPatientPayload');
+    // O-8: the client configuration moved from providers.tsx into createAppQueryClient (lib/query-client.ts); providers must still use it
+    expect(read('lib/query-client.ts')).toMatch(/mutations: \{ retry: false \}/);
+    expect(read('app/providers.tsx')).toContain('createAppQueryClient');
   });
 });

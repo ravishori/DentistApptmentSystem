@@ -119,6 +119,12 @@ export function describeApiError(err: unknown, fallback?: string): string {
   return `${base}${wait}${info.requestId ? ` (ref ${info.requestId.slice(0, 8)})` : ''}`;
 }
 
+/** 403 / 404: the server refused or hid the record. Cached copies of it must not stay on screen. */
+export function isAuthzFailure(err: unknown): boolean {
+  const k = parseApiError(err).kind;
+  return k === 'forbidden' || k === 'not_found';
+}
+
 /** Whether react-query should retry: only for transient failures, at most twice, never for 4xx or mutations. */
 export function shouldRetryQuery(failureCount: number, err: unknown): boolean {
   if (failureCount >= 2) return false;

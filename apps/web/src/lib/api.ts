@@ -1,5 +1,7 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { newRequestId, parseApiError, ApiErrorInfo } from './api-error';
+import { announce } from './session-sync';
+import { refreshTokens, StaleSessionError } from './token-refresh';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
@@ -21,24 +23,15 @@ api.interceptors.request.use((config) => {
 });
 
 /**
- * Single-flight token refresh. The API ROTATES refresh tokens (the old one is revoked on use), so (1) the new refresh
- * token must be stored, and (2) concurrent 401s must share one refresh call: a second parallel refresh with the old
- * token would be rejected and log the user out.
+ * Token refresh. The API ROTATES refresh tokens (the old one is revoked on use). Coordination lives in token-refresh.ts:
+ * one refresh per tab (single flight) AND one at a time across tabs (Web Locks), the waiting tab re-reading the rotated
+ * tokens, and late results discarded after a sign-out / account switch.
  */
-let refreshing: Promise<string> | null = null;
-function refreshAccessToken(): Promise<string> {
-  if (!refreshing) {
-    refreshing = (async () => {
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) throw new Error('no refresh token');
-      const { data } = await axios.post(`${BASE}/auth/refresh`, { refreshToken }, { timeout: API_TIMEOUT_MS, headers: { 'X-Request-Id': newRequestId() } });
-      localStorage.setItem('access_token', data.data.accessToken);
-      if (data.data.refreshToken) localStorage.setItem('refresh_token', data.data.refreshToken);
-      return data.data.accessToken as string;
-    })().finally(() => { refreshing = null; });
-  }
-  return refreshing;
-}
+const refreshAccessToken = (usedAccess: string | null) =>
+  refreshTokens(usedAccess, async (refreshToken) => {
+    const { data } = await axios.post(`${BASE}/auth/refresh`, { refreshToken }, { timeout: API_TIMEOUT_MS, headers: { 'X-Request-Id': newRequestId() } });
+    return { accessToken: data.data.accessToken as string, refreshToken: data.data.refreshToken as string | undefined };
+  });
 
 type Retriable = InternalAxiosRequestConfig & { _retried?: boolean };
 
@@ -50,13 +43,19 @@ api.interceptors.response.use(
     // 401 on a normal endpoint: refresh once and replay the request once.
     if (err.response?.status === 401 && typeof window !== 'undefined' && config && !config._retried && !config.url?.includes('/auth/')) {
       try {
-        const token = await refreshAccessToken();
+        const used = String(config.headers?.Authorization ?? '').replace(/^Bearer /, '') || null;
+        const token = await refreshAccessToken(used);
         config._retried = true;
         config.headers.Authorization = `Bearer ${token}`;
         return api(config);
-      } catch {
-        localStorage.clear();
-        window.location.href = '/login';
+      } catch (refreshErr) {
+        // The session changed under this request (sign-out / account switch elsewhere): drop it quietly. The credentials now in
+        // storage belong to someone else and must not be cleared, and nothing is announced.
+        if (!(refreshErr instanceof StaleSessionError)) {
+          localStorage.clear();
+          announce('signed-out');   // other tabs must not keep this dead session on screen
+          window.location.href = '/login';
+        }
       }
     }
 
@@ -67,6 +66,18 @@ api.interceptors.response.use(
     return Promise.reject(err);
   },
 );
+
+/**
+ * A `responseType: 'blob'` request delivers an ERROR body as a Blob too, so the standard error parsing saw no message. Read the
+ * Blob (the API's JSON error body) and re-run the parser so the user gets the real status/message and support reference.
+ */
+export async function readBlobError(err: unknown): Promise<void> {
+  const e = err as { response?: { data?: unknown } } & Partial<ApiError>;
+  const data = e?.response?.data;
+  if (typeof Blob === 'undefined' || !(data instanceof Blob)) return;
+  try { (e.response as { data: unknown }).data = JSON.parse(await data.text()); } catch { /* not JSON: keep the generic description */ return; }
+  e.apiError = parseApiError(err);
+}
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 export const authApi = {
@@ -168,12 +179,11 @@ export const reportsApi = {
     api.get('/billing/reports/outstanding').then(r => r.data.data),
   gst: (from: string, to: string) =>
     api.get('/billing/reports/gst', { params: { from, to } }).then(r => r.data.data),
-  downloadCsv: (type: 'daily-revenue' | 'outstanding' | 'gst', params: Record<string, string>) => {
-    const url = new URL(`${BASE}/billing/reports/${type}`, window.location.origin);
-    url.searchParams.set('format', 'csv');
-    Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-    window.open(url.toString(), '_blank');
-  },
+  /** Authenticated CSV download (a plain browser navigation carries no Authorization header, so the server would answer 401). */
+  exportCsv: (type: 'daily-revenue' | 'outstanding' | 'gst', params: Record<string, string>): Promise<Blob> =>
+    api.get(`/billing/reports/${type}`, { params: { ...params, format: 'csv' }, responseType: 'blob' })
+      .then(r => r.data as Blob)
+      .catch(async (e) => { await readBlobError(e); throw e; }),
 };
 
 // ─── Treatments ───────────────────────────────────────────────────────────────
@@ -199,22 +209,12 @@ export const analyticsApi = {
         name:  p.procedure.replace(/_/g, ' '),
         count: p.appointmentCount,
       }))),
-  /** Appointments per day for the last `days` days (client-side count of one page of up to 100). */
-  appointmentChart: async (days = 14) => {
-    const end   = new Date();
-    const start = new Date(end.getTime() - (days - 1) * 86400000);
-    const iso   = (d: Date) => d.toISOString().slice(0, 10);
-    const res   = await api.get('/appointments', {
-      params: { startDate: iso(start), endDate: iso(end), limit: 100 },
-    }).then(r => r.data.data as { items: { appointmentDate: string }[] });
-    const counts = new Map<string, number>();
-    for (let i = 0; i < days; i++) counts.set(iso(new Date(start.getTime() + i * 86400000)), 0);
-    for (const a of res.items ?? []) {
-      const k = String(a.appointmentDate).slice(0, 10);
-      if (counts.has(k)) counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    return Array.from(counts, ([date, count]) => ({ date, count }));
-  },
+  /**
+   * One page (limit <= 100, oldest first) of appointments in a local-date range, plus the API `total`.
+   * Bucketing, the local date window and the partial-data check live in lib/appointment-chart.ts.
+   */
+  appointmentChart: (params: { startDate: string; endDate: string; limit: number; dentistId?: string }) =>
+    api.get('/appointments', { params }).then(r => r.data.data as { items: { appointmentDate: string }[]; total: number }),
   revenueByProcedure: (months = 12)  => api.get('/analytics/revenue/procedures', { params: { months } }).then(r => r.data.data),
   patientLtv:         ()              => api.get('/analytics/patients/ltv').then(r => r.data.data),
   noShowAnalysis:     (months = 6)   => api.get('/analytics/appointments/no-show', { params: { months } }).then(r => r.data.data),
@@ -259,6 +259,20 @@ export const revenueApi = {
 // reviewed, mounted GET /clinic/dentists; staff are created through POST /clinic/staff (admin only).
 export const usersApi = {
   dentists: () => api.get('/clinic/dentists').then(r => r.data.data),
+};
+
+// ─── Staff onboarding (E1) ───────────────────────────────────────────────────────────────────────────────────────
+// Admin side (clinic_admin / super_admin only; the API enforces it). Creating staff issues an invitation; there is no password field.
+export const staffApi = {
+  list:   () => api.get('/clinic/staff').then(r => r.data.data),
+  create: (dto: { fullName: string; email: string; phone: string; role: string }) => api.post('/clinic/staff', dto).then(r => r.data.data),
+  resend: (userId: string) => api.post(`/clinic/staff/${userId}/invitation/resend`).then(r => r.data.data),
+  revoke: (userId: string) => api.post(`/clinic/staff/${userId}/invitation/revoke`).then(r => r.data.data),
+};
+// Public side (no session). The token is sent only to these two endpoints; GET never consumes it.
+export const invitationApi = {
+  lookup: (token: string) => { const t = encodeURIComponent(token); return api.get(`/auth/invitation/${t}`).then(r => r.data.data); },
+  accept: (token: string, password: string) => api.post('/auth/invitation/accept', { token, password }).then(r => r.data.data),
 };
 
 // ─── Documents ───────────────────────────────────────────────────────────────

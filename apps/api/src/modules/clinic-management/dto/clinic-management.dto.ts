@@ -4,6 +4,7 @@ import {
 } from 'class-validator';
 import { IsStrictBoolean } from '../../../common/validators/strict-boolean';
 import { Type } from 'class-transformer';
+import { AppointmentType } from '@prisma/client';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 // ── Chair ─────────────────────────────────────────────────────────────────────
@@ -130,13 +131,13 @@ export class BookAppointmentDto {
   @ApiProperty() @IsUUID() patientId: string;
 
   @ApiProperty({ example: '2026-05-06' })
-  @IsDateString() date: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date must be YYYY-MM-DD' }) date: string;
 
   @ApiProperty({ example: '10:00' })
-  @IsString() @Matches(/^\d{2}:\d{2}$/) startTime: string;
+  @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'startTime must be HH:MM' }) startTime: string;
 
   @ApiProperty({ example: '10:30' })
-  @IsString() @Matches(/^\d{2}:\d{2}$/) endTime: string;
+  @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'endTime must be HH:MM' }) endTime: string;
 
   @ApiPropertyOptional()
   @IsUUID() @IsOptional() chairId?: string;
@@ -145,7 +146,7 @@ export class BookAppointmentDto {
   @IsUUID() @IsOptional() slotId?: string;
 
   @ApiPropertyOptional()
-  @IsString() @IsOptional() type?: string;
+  @IsEnum(AppointmentType) @IsOptional() type?: AppointmentType;
 
   @ApiPropertyOptional()
   @IsString() @IsOptional() notes?: string;

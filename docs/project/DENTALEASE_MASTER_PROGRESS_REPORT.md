@@ -4,7 +4,7 @@
 |---|---|
 | Report version | 1.0 |
 | Assessment date | 2026-12-05 |
-| Repository / branch | `D:\ravishori\DentistAptSystem`, branch `db/r01-r02-prep` (3 local commits ahead of `origin/db/r01-r02-prep`, unpushed) |
+| Repository / branch | `D:\ravishori\DentistAptSystem`, branch `db/r01-r02-prep` (4 local commits ahead of `origin/db/r01-r02-prep`, unpushed) |
 | Authoritative feature source | [`docs/PROJECT_FEATURE_STATUS.md`](../PROJECT_FEATURE_STATUS.md) (§3A two-axis classification, §4 per-feature evidence) |
 | Companion documents | [Development log](DENTALEASE_DEVELOPMENT_PROGRESS_LOG.md), [Verification register](DENTALEASE_VERIFICATION_EVIDENCE.md) |
 
@@ -17,7 +17,8 @@ This report **summarises**; it does not replace the feature tracker. Per-feature
 - **Implementation:** 53 of 95 features are fully implemented (55.8%); 24 partially, 8 not, 10 not assessed.
 - **Verification:** 21 of 95 are fully verified (22.1%); 50 partially, 18 not, 6 blocked or awaiting an owner decision. "Verified" always means non-production.
 - **Strongest evidence areas:** authentication/lockout/refresh, billing permissions and revenue privacy, reminder logic, consent, error/observability contract, the payment ledger (database-backed on a disposable PostgreSQL 18.6), and the Twilio signature gate (HTTP-level).
-- **Largest gaps:** sensitive-data authorisation is only partly remediated (SEC-02 phase 1 done in the working tree; later phases open), no real-provider verification, no backups, migrations not applied to any shared database, no CI.
+- **Largest gaps:** sensitive-data authorisation is only partly remediated (SEC-02 Phase 1 is implemented in the working tree but remains OPEN, uncommitted and not formally closed; later phases not started), no real-provider verification, no backups, migrations not applied to any shared database, no CI.
+- **Latest development (2026-12-05, uncommitted):** SEC-02 phase 1 addenda A–G (F: follow-up remediation, G: guard corrections and evidence reconciliation): patient and clinical data separated by permission; `bloodGroup` is clinical, `dateOfBirth` demographic; Clinical Profile drawer section (read with `treatments:read`, edit with `treatments:write`); Patients navigation requires `patients:read`; `/treatments` found unmounted and guarded by a fail-closed source test. Counts above are unchanged by this work (no classification changed). All evidence is in-memory HTTP, server-rendered markup or source-text tests: **no browser, database-backed or production verification, and the 162 gated tests have not been run.** Phase 1 is not closed.
 - **Uncommitted work:** the payment ledger, SEC-01, SEC-02 phase 1, authentication/web hardening and the tracker updates are implemented and tested but **not committed** (see §10).
 
 ## 2. Project completion metrics
@@ -46,6 +47,8 @@ Implementation and verification are reported **independently**. They are not com
 | Features carrying an owner decision | 22 | §3A "Owner decision" column |
 | Production readiness | **NOT READY** (not a percentage) | tracker §2 gates; no production verification |
 | Overall single-number completion | **NOT PUBLISHED** | unrelated categories are not averaged |
+
+**Notes on these figures (reconciled 2026-12-05).** (a) The percentages are simple ratios of feature counts, not effort or risk, and implementation and verification are never combined. (b) Counts are taken from tracker §3A and were not changed by SEC-02 addenda A–E. (c) The §3 combined-status view in the tracker is a derived summary of the same rows, kept for history. (d) The workstream grouping in §3 below is **inferred from feature IDs** by this report; the tracker has no workstream tags. (e) Counts were re-parsed from the working-tree tracker on 2026-12-05 and match.
 
 ## 3. Workstream progress
 Counts are features per workstream (the §4 matrix has no separate workstream tags; this grouping by ID is defined here). Format: implementation Fully / Partially / Not / Not assessed; verification Fully / Partially / Not verified / Blocked.
@@ -179,7 +182,7 @@ Source: tracker §3A. Owner decision text is shortened; full evidence, gaps and 
 | SEC-01 Twilio webhook authenticity | `TwilioSignatureGuard` on the only Twilio webhook (`POST /api/v1/whatsapp/webhook/:clinicId`): signature checked against the raw form body and a URL built from `TWILIO_WEBHOOK_BASE_URL`; fails closed. **Implemented in the working tree, uncommitted.** Outstanding: base URL must be set per environment; no replay protection; one Auth Token for all clinics; not tested against real Twilio. Classification: J11 partially implemented / partially verified. | Automated HTTP-level (19 tests); no live provider |
 | SEC-02 audit (2026-12-05) | Tenant isolation held in every service traced; no cross-tenant path found. Unguarded sensitive reads: patients (now fixed in phase 1), appointment reads (incl. clinical notes), WhatsApp conversations, inactive-patient list. | Source inspection |
 | SEC-02 approved model | Owner approved a role model: assistant no patient or clinical access; receptionist demographics only; dentist demographics + clinical; administrators hold no automatic clinical access. | Owner decision |
-| SEC-02 phase 1 | Patient routes (8) guarded; clinical fields redacted and clinical writes rejected for roles without `treatments:*`; EHR and prescriptions are clinical-only; administrators hold no clinical permission (`ADMIN_CLINICAL_GRANTS` empty). **Uncommitted.** | In-memory-fake HTTP tests (24 + 15 + guard 34); not database-backed, not browser, not production |
+| SEC-02 phase 1 (formal report: [SEC02_PHASE1_FINAL_IMPLEMENTATION_REPORT.md](SEC02_PHASE1_FINAL_IMPLEMENTATION_REPORT.md), addenda A–G; **not closed**) | 8 patient routes guarded; clinical fields (allergies, medical history, medications, dental notes, blood group, nested appointment clinical notes) need `treatments:read` and are rejected with 403 on write without `treatments:write`; EHR and prescriptions clinical-only; administrators hold no clinical permission (dual-role access is not implemented: `User.role` is a single enum and needs an owner-approved schema change); Clinical Profile UI; Patients nav requires `patients:read`. **Uncommitted.** | In-memory HTTP tests (patients-rbac 35, ehr-rbac 15, permissions.guard 34), server-rendered markup and pure-function web tests (patient-form-rbac 14, clinical-profile 39, role-aware-ui 19), source-text guard (treatments 27). **No browser, database-backed or production evidence.** |
 | Outstanding sensitive-data gaps | Appointment list/detail return `clinicalNotes`/`chiefComplaint` to every authenticated role; WhatsApp conversations/messages unguarded; `/analytics/patients/inactive` returns names and phones to every role; invoice cancellation shares `billing:write` with payment recording; documents upload by dentists undecided. | Source inspection |
 | Tenant isolation | App-level scoping by `clinicId` verified by inspection across patients, documents, EHR, prescriptions, billing, claims, packages, chairs and availability; `patients.int.spec.ts` cross-clinic checks exist but are database-gated and were not re-run. No database-level RLS (B2). | Source inspection; gated DB tests not run |
 | Payment and refund integrity | `BillingLedgerService` is the sole writer of payment state; flagged reconciliation; 17 migrated-mode + 3 baseline tests and 24 tests in three existing int suites passed on a disposable PostgreSQL 18.6. No staff refund route (F5). Obsolete `sync_invoice_paid` trigger removed by a migration applied only to disposable databases. | Database-backed, disposable environment |
@@ -212,7 +215,7 @@ Open decisions are attached to 22 features (A1, A4, B2, C1, C6, E1, F1, F2, F3, 
 3. Close release gates: restore-tested backup, sandbox verification of Razorpay and Twilio (including `TWILIO_WEBHOOK_BASE_URL`), and a minimal CI pipeline.
 
 ## 10. Git and development-history reconciliation
-- **Committed locally, unpushed (3):** 9a7891c, 9316b68, 3c9f056 — database installation parity, `setup-db.sh`, tracker rows.
+- **Committed locally, unpushed (4):** 9a7891c, 9316b68, 3c9f056, bd7e25e — database installation parity, `setup-db.sh`, tracker rows, master reporting system.
 - **Committed upstream earlier:** database baseline (PR #4 lineage: 14424f6 … eaa948a), security remediation sprint 01 (merge 500d7ca), billing insurance fix (0ba63e9).
 - **Implemented and tested, uncommitted:** payment ledger and reconciliation; auth refresh hardening; SEC-01; SEC-02 phase 1; web session/appointment/dashboard/patients/documents work; tracker §3A and the history rows.
 - **Documentation-only, uncommitted:** tracker updates beyond the three committed rows.
@@ -237,3 +240,5 @@ Open decisions are attached to 22 features (A1, A4, B2, C1, C6, E1, F1, F2, F3, 
 | Date | Version | Change |
 |---|---|---|
 | 2026-12-05 | 1.0 | Initial report. |
+| 2026-12-05 | 1.1 | Reconciliation: executive summary and SEC-02 row refreshed for addenda A–E; metrics notes added; counts and classifications unchanged. |
+| 2026-12-06 | 1.2 | Addenda F and G referenced (SEC-02 summary wording only); 4 local commits ahead; Phase 1 remains OPEN; counts and classifications unchanged. |

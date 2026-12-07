@@ -5,7 +5,9 @@ import { AuditAction } from '@prisma/client';
 import { Observable, tap } from 'rxjs';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppRequest } from '../types/request.types';
-import { errText } from '../observability/redaction';
+import { errText, templatePath } from '../observability/redaction';
+import { classifyException } from '../observability/error-classifier';
+import { getRequestId } from '../observability/context-store';
 
 const MUTATING = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -17,10 +19,13 @@ const METHOD_TO_ACTION: Record<string, AuditAction> = {
 };
 
 /**
- * AuditInterceptor — persists an immutable audit log for every state-changing
- * request. Fires after the handler resolves so it captures the outcome.
+ * AuditInterceptor: persists an immutable, METADATA-ONLY audit row for every state-changing request (owner policy,
+ * Phase 1 error management): who (user, clinic, ip, user agent), what (action, entity type/id, templated endpoint,
+ * method), outcome (HTTP status, stable error code) and when/how long. It NEVER stores the request body, the response
+ * body or the exception message (messages can embed patient data), so `new_data` is left null.
+ * Fires after the handler resolves so it captures the outcome.
  *
- * Stored in the `AuditLog` Prisma model (append-only — no updates/deletes).
+ * Stored in the `AuditLog` Prisma model (append-only: no updates/deletes).
  */
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
@@ -34,16 +39,17 @@ export class AuditInterceptor implements NestInterceptor {
     if (!MUTATING.has(req.method)) return next.handle();
 
     const startMs = Date.now();
+    const res = ctx.switchToHttp().getResponse<{ statusCode?: number }>();
 
     return next.handle().pipe(
       tap({
-        next: (responseBody) => {
-          this.writeLog(req, responseBody, null, Date.now() - startMs).catch(
+        next: () => {
+          this.writeLog(req, { status: res?.statusCode ?? 200 }, Date.now() - startMs).catch(
             (e) => this.logger.warn(`Audit log write failed: ${errText(e)}`),
           );
         },
         error: (err) => {
-          this.writeLog(req, null, err, Date.now() - startMs).catch(
+          this.writeLog(req, this.failure(err), Date.now() - startMs).catch(
             (e) => this.logger.warn(`Audit log write failed: ${errText(e)}`),
           );
         },
@@ -51,10 +57,15 @@ export class AuditInterceptor implements NestInterceptor {
     );
   }
 
+  /** Outcome of a failed request: the classifier's HTTP status and stable code only (never the exception text). */
+  private failure(err: unknown): { status: number; errorCode: string } {
+    try { const c = classifyException(err); return { status: c.status, errorCode: c.code }; }
+    catch { return { status: 500, errorCode: 'INTERNAL_ERROR' }; }
+  }
+
   private async writeLog(
     req:        AppRequest,
-    response:   any,
-    error:      any,
+    outcome:    { status: number; errorCode?: string },
     durationMs: number,
   ) {
     const userId   = req.user?.id   ?? null;
@@ -74,15 +85,15 @@ export class AuditInterceptor implements NestInterceptor {
         action,
         entityType,
         entityId,
-        newData: this.sanitiseBody(req.body),
         ipAddress: this.getIp(req),
         userAgent: req.headers['user-agent'] ?? null,
         meta: {
-          endpoint:     req.path,
-          statusCode:   error ? (error.status ?? 500) : 200,
-          errorMessage: error?.message ?? null,
+          method:     req.method,
+          endpoint:   templatePath(req.path),
+          statusCode: outcome.status,
+          ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
           durationMs,
-          requestId: (req as any).requestId ?? null,
+          requestId:  (req as any).requestId ?? getRequestId() ?? null,
         },
       },
     });
@@ -96,16 +107,5 @@ export class AuditInterceptor implements NestInterceptor {
 
   private isUuid(s: string): boolean {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
-  }
-
-  /** Strip sensitive fields before persisting to audit log. */
-  private sanitiseBody(body: any): any {
-    if (!body || typeof body !== 'object') return body;
-    const REDACTED = ['password', 'passwordHash', 'token', 'refreshToken', 'cardNumber', 'cvv'];
-    const clean: Record<string, any> = {};
-    for (const [k, v] of Object.entries(body)) {
-      clean[k] = REDACTED.some((f) => k.toLowerCase().includes(f)) ? '[REDACTED]' : v;
-    }
-    return clean;
   }
 }

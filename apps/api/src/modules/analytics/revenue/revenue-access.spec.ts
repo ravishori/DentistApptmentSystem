@@ -4,7 +4,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { UserRole } from '@prisma/client';
 import { RevenueAccessService } from './revenue-access.service';
-import { RevenueAccessGuard } from './revenue-access.guard';
+import { RevenueAccessGuard, OwnScopeRevenueGuard } from './revenue-access.guard';
 import { RevenueController, SetRevenueAccessDto, DashboardPreferenceDto } from './revenue.controller';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -142,7 +142,7 @@ describe('capability probe + redaction of the shared trends endpoint', () => {
     const access = new RevenueAccessService(fakePrisma());
     const ctrl = new RevenueController(access, {} as RevenueAnalyticsService);
     const out = await ctrl.me({ user: { id: 'u', role: UserRole.receptionist, clinicId: 'cA' } } as any);
-    expect(out).toEqual({ canView: false, canManage: false, showOnDashboard: false });
+    expect(out).toEqual({ canView: false, canViewClinicWide: false, canManage: false, showOnDashboard: false });
   });
 
   const rows = [{ period: '2026-10', revenue: 12345, payments: 7, appointments: 40, completed: 35, noShow: 5, newPatients: 9 }];
@@ -224,15 +224,34 @@ describe('financial routes are guarded (403 for unauthorised staff)', () => {
   const guardsOf = (target: any, key: string) => Reflect.getMetadata(GUARDS_METADATA, target.prototype[key]) ?? [];
 
   it.each([
-    [AnalyticsController, 'patientLtv'],
-    [AnalyticsController, 'highValuePatients'],
-    [AnalyticsController, 'exportLtvCsv'],
     [AnalyticsController, 'exportRevenueCsv'],
     [BillingController, 'getDailyRevenue'],
     [BillingController, 'getOutstandingDues'],
     [BillingController, 'getGstReport'],
   ])('%p.%s requires RevenueAccessGuard', (ctrl: any, key: string) => {
     expect(guardsOf(ctrl, key)).toContain(RevenueAccessGuard);
+  });
+
+  // O-8: these three are own-scope for dentists (the service confines the figures), so a dentist's grant is enough to reach them
+  it.each(['patientLtv', 'highValuePatients', 'exportLtvCsv'])('AnalyticsController.%s requires OwnScopeRevenueGuard and NOT the clinic-wide guard', (key) => {
+    expect(guardsOf(AnalyticsController, key)).toContain(OwnScopeRevenueGuard);
+    expect(guardsOf(AnalyticsController, key)).not.toContain(RevenueAccessGuard);
+  });
+});
+
+describe('O-8: a dentist grant never unlocks clinic-wide revenue', () => {
+  const svc = (role: UserRole) => new RevenueAccessService(fakePrisma({ settings: { cA: { revenueAccess: { u1: true } } }, users: [{ id: 'u1', clinicId: 'cA', isActive: true }] }));
+  it('granted dentist: own-scope view yes, clinic-wide no', async () => {
+    expect(await svc(UserRole.dentist).canView(viewer(UserRole.dentist))).toBe(true);
+    expect(await svc(UserRole.dentist).canViewClinicWide(viewer(UserRole.dentist))).toBe(false);
+  });
+  it('granted receptionist and owners keep clinic-wide', async () => {
+    expect(await svc(UserRole.receptionist).canViewClinicWide(viewer(UserRole.receptionist))).toBe(true);
+    for (const r of [UserRole.clinic_admin, UserRole.super_admin]) expect(await svc(r).canViewClinicWide(viewer(r))).toBe(true);
+  });
+  it('ungranted staff, missing viewer and a dentist never get the dashboard widget', async () => {
+    expect(await svc(UserRole.dentist).showOnDashboard(viewer(UserRole.dentist))).toBe(false);
+    expect(await svc(UserRole.dentist).canViewClinicWide(null)).toBe(false);
   });
 });
 
@@ -297,7 +316,7 @@ describe('mixed endpoints strip money for unauthorised staff and keep operationa
     const access = new RevenueAccessService(fakePrisma());
     const billing = new BillingController({ stats: async () => ({ thisMonth: 5000, outstanding: 900, paidCount: 7, pendingCount: 2 }) } as any,
       {} as any, {} as any, {} as any, {} as any, access);
-    const clinic = new ClinicController({ getStats: async () => ({ totalPatients: 10, outstandingBalance: 4400 }) } as any, access);
+    const clinic = new ClinicController({ getStats: async () => ({ totalPatients: 10, outstandingBalance: 4400 }) } as any, access, {} as any);
     expect(await billing.stats('cA', reqOf(UserRole.receptionist))).toEqual({ paidCount: 7, pendingCount: 2, financialsRestricted: true });
     expect(await billing.stats('cA', reqOf(UserRole.clinic_admin))).toMatchObject({ thisMonth: 5000, outstanding: 900 });
     expect(await clinic.getStats('cA', reqOf(UserRole.dentist))).toEqual({ totalPatients: 10, financialsRestricted: true });

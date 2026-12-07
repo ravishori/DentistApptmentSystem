@@ -1,7 +1,11 @@
 'use client';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { reportsApi } from '@/lib/api';
 import { Spinner } from '@/components/ui/spinner';
+import { ErrorState } from '@/components/ui/error-state';
+import { parseApiError } from '@/lib/api-error';
+import { rangeProblem } from '@/lib/report-range';
 
 // ── tiny chart helper (no external dep) ───────────────────────────────────────
 function BarChart({ data }: { data: { label: string; value: number }[] }) {
@@ -38,34 +42,32 @@ export function ReportsDashboard() {
   const [tab,        setTab]        = useState<'revenue' | 'outstanding' | 'gst'>('revenue');
   const [from,       setFrom]       = useState(defFrom);
   const [to,         setTo]         = useState(defTo);
-  const [revenue,    setRevenue]    = useState<any>(null);
-  const [outstanding,setOutstanding]= useState<any>(null);
-  const [gst,        setGst]        = useState<any>(null);
-  const [loading,    setLoading]    = useState(false);
+  const [exporting,  setExporting]  = useState(false);
+  const [exportError, setExportError] = useState<unknown>(undefined);
 
-  const loadRevenue = useCallback(async () => {
-    setLoading(true);
-    try { setRevenue(await reportsApi.dailyRevenue(from, to)); } catch {}
-    finally { setLoading(false); }
-  }, [from, to]);
+  // A failed request is an ERROR (with reference + retry), never a blank report. Invalid ranges are not sent.
+  const problem = rangeProblem(from, to);
+  const revenueQ     = useQuery({ queryKey: ['reports', 'daily-revenue', from, to], queryFn: () => reportsApi.dailyRevenue(from, to), enabled: tab === 'revenue' && !problem });
+  const outstandingQ = useQuery({ queryKey: ['reports', 'outstanding'],            queryFn: () => reportsApi.outstanding(),            enabled: tab === 'outstanding' });
+  const gstQ         = useQuery({ queryKey: ['reports', 'gst', from, to],          queryFn: () => reportsApi.gst(from, to),            enabled: tab === 'gst' && !problem });
+  const q = tab === 'revenue' ? revenueQ : tab === 'gst' ? gstQ : outstandingQ;
+  const usesRange = tab === 'revenue' || tab === 'gst';
+  const blocked = usesRange && !!problem;
+  const loading = !blocked && q.isLoading;
+  const failed  = !blocked && q.isError;
+  const revenue = revenueQ.data; const outstanding = outstandingQ.data; const gst = gstQ.data;
 
-  const loadOutstanding = useCallback(async () => {
-    setLoading(true);
-    try { setOutstanding(await reportsApi.outstanding()); } catch {}
-    finally { setLoading(false); }
-  }, []);
-
-  const loadGst = useCallback(async () => {
-    setLoading(true);
-    try { setGst(await reportsApi.gst(from, to)); } catch {}
-    finally { setLoading(false); }
-  }, [from, to]);
-
-  useEffect(() => {
-    if (tab === 'revenue')     loadRevenue();
-    if (tab === 'outstanding') loadOutstanding();
-    if (tab === 'gst')         loadGst();
-  }, [tab, loadRevenue, loadOutstanding, loadGst]);
+  const exportCsv = async () => {
+    setExporting(true); setExportError(undefined);
+    try {
+      const type = tab === 'revenue' ? 'daily-revenue' : tab === 'gst' ? 'gst' : 'outstanding';
+      const blob = await reportsApi.exportCsv(type, usesRange ? { from, to } : {});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = type === 'outstanding' ? 'outstanding-dues.csv' : `${type}-${from}-${to}.csv`; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setExportError(e); } finally { setExporting(false); }
+  };
 
   const fmt = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
 
@@ -85,33 +87,34 @@ export function ReportsDashboard() {
 
       {/* Date range (for revenue + gst) */}
       {(tab === 'revenue' || tab === 'gst') && (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input type="date" value={from} onChange={e => setFrom(e.target.value)}
             className="border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
           <span className="text-slate-400 text-sm">to</span>
           <input type="date" value={to} onChange={e => setTo(e.target.value)}
             className="border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
           <button
-            onClick={tab === 'revenue' ? loadRevenue : loadGst}
+            onClick={() => q.refetch()} disabled={blocked}
             className="px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors"
           >
             Apply
           </button>
           <button
-            onClick={() => reportsApi.downloadCsv(
-              tab === 'revenue' ? 'daily-revenue' : 'gst',
-              { from, to },
-            )}
+            onClick={exportCsv} disabled={exporting || blocked}
             className="px-4 py-2 text-sm font-medium text-slate-600 border border-slate-200 bg-white rounded-xl hover:bg-slate-50 transition-colors flex items-center gap-1.5"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
             </svg>
-            CSV
+            {exporting ? 'Exporting…' : 'CSV'}
           </button>
         </div>
       )}
+
+      {blocked && <p role="alert" className="text-sm text-red-600">{problem}</p>}
+      {failed && <ErrorState error={q.error} title="Could not load this report" onRetry={() => q.refetch()} retrying={q.isFetching} />}
+      {exportError !== undefined && <p role="alert" className="text-sm text-red-600">CSV export failed: {parseApiError(exportError).message}</p>}
 
       {loading && (
         <div className="flex items-center justify-center py-20">
@@ -120,7 +123,7 @@ export function ReportsDashboard() {
       )}
 
       {/* ── REVENUE ── */}
-      {tab === 'revenue' && !loading && revenue && (
+      {tab === 'revenue' && !loading && !failed && !blocked && revenue && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
             <StatCard label="Total Revenue" value={fmt(revenue.total ?? 0)} accent="blue" />
@@ -170,12 +173,13 @@ export function ReportsDashboard() {
       )}
 
       {/* ── OUTSTANDING ── */}
-      {tab === 'outstanding' && !loading && outstanding && (
+      {tab === 'outstanding' && !loading && !failed && !blocked && outstanding && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
             <StatCard label="Total Outstanding" value={fmt(outstanding.summary?.total ?? 0)} accent="red" />
             <StatCard label="0–30 days" value={fmt(outstanding.summary?.bucket_0_30 ?? 0)} accent="yellow" />
             <StatCard label="31–60 days" value={fmt(outstanding.summary?.bucket_31_60 ?? 0)} accent="orange" />
+            <StatCard label="61–90 days" value={fmt(outstanding.summary?.bucket_61_90 ?? 0)} accent="red" />
             <StatCard label="90+ days" value={fmt(outstanding.summary?.bucket_90p ?? 0)} accent="red" />
           </div>
 
@@ -206,13 +210,13 @@ export function ReportsDashboard() {
           )}
 
           <div className="flex justify-end">
-            <button onClick={() => reportsApi.downloadCsv('outstanding', {})}
+            <button onClick={exportCsv} disabled={exporting}
               className="px-4 py-2 text-sm font-medium text-slate-600 border border-slate-200 bg-white rounded-xl hover:bg-slate-50 flex items-center gap-1.5">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                   d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
               </svg>
-              Export CSV
+              {exporting ? 'Exporting…' : 'Export CSV'}
             </button>
           </div>
 
@@ -258,7 +262,7 @@ export function ReportsDashboard() {
       )}
 
       {/* ── GST ── */}
-      {tab === 'gst' && !loading && gst && (
+      {tab === 'gst' && !loading && !failed && !blocked && gst && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <StatCard label="Taxable Base" value={fmt(gst.summary?.taxableBase ?? 0)} accent="slate" />

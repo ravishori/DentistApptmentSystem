@@ -1,5 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ForbiddenException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { UNFLAGGED_PAYMENT_SQL, unflaggedPaymentWhere } from '../billing/reconciliation';
+import { calendarRanges } from '../../common/calendar-date';
+
+/** Today's appointments still to be worked: the statuses the day-of-visit workflow can advance (see TRANSITIONS in appointments.service). */
+/** R2-01d: every scoped analytics method requires a verified actor; unknown roles fail closed. */
+export interface AnalyticsActor { id: string; role: string }
+function requireActor(actor: AnalyticsActor | null | undefined): AnalyticsActor {
+  if (!actor || typeof actor.id !== 'string' || !actor.id || !['dentist', 'receptionist', 'clinic_admin', 'super_admin'].includes(actor.role)) {
+    throw new ForbiddenException('Access denied');
+  }
+  return actor;
+}
+
+export const PENDING_APPOINTMENT_STATUSES = ['scheduled', 'confirmed', 'in_progress'] as const;
 
 @Injectable()
 export class AnalyticsService {
@@ -12,39 +27,42 @@ export class AnalyticsService {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const prevStart  = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const prevEnd    = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
-    const today      = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { today, monthStart: monthStartDate, nextMonthStart, prevMonthStart } = calendarRanges(now);   // DATE-column bounds (UTC calendar dates)
+    const unflagged  = await unflaggedPaymentWhere(this.prisma, clinicId);   // reconciliation-flagged captures are not revenue
 
     const [
-      todayCount, monthCount, prevMonthCount,
+      todayByStatus, monthCount, prevMonthCount,
       monthRevenue, prevRevenue,
       totalPatients, newPatients, prevNewPatients,
       outstanding, noShowStats, completedStats,
     ] = await Promise.all([
       // Today's appointments
-      this.prisma.appointment.count({
+      this.prisma.appointment.groupBy({
+        by: ['status'],
+        _count: { id: true },
         where: { clinicId, appointmentDate: today },
       }),
 
       // This month appointments
       this.prisma.appointment.count({
-        where: { clinicId, appointmentDate: { gte: monthStart } },
+        where: { clinicId, appointmentDate: { gte: monthStartDate, lt: nextMonthStart } },
       }),
 
       // Last month appointments
       this.prisma.appointment.count({
-        where: { clinicId, appointmentDate: { gte: prevStart, lte: prevEnd } },
+        where: { clinicId, appointmentDate: { gte: prevMonthStart, lt: monthStartDate } },
       }),
 
       // This month revenue
       this.prisma.payment.aggregate({
         _sum: { amount: true },
-        where: { clinicId, paidAt: { gte: monthStart } },
+        where: { clinicId, ...unflagged, paidAt: { gte: monthStart } },
       }),
 
       // Last month revenue
       this.prisma.payment.aggregate({
         _sum: { amount: true },
-        where: { clinicId, paidAt: { gte: prevStart, lte: prevEnd } },
+        where: { clinicId, ...unflagged, paidAt: { gte: prevStart, lte: prevEnd } },
       }),
 
       // Total patients
@@ -86,7 +104,11 @@ export class AnalyticsService {
     const totalLast90 = noShowStats.reduce((s, r) => s + r._count.id, 0);
 
     return {
-      today: { appointments: todayCount },
+      today: {
+        appointments: todayByStatus.reduce((n, r) => n + r._count.id, 0),
+        completed:    todayByStatus.find((r) => r.status === 'completed')?._count.id ?? 0,
+        pending:      todayByStatus.filter((r) => (PENDING_APPOINTMENT_STATUSES as readonly string[]).includes(r.status)).reduce((n, r) => n + r._count.id, 0),
+      },
       thisMonth: {
         appointments: monthCount,
         revenue: curRevenue,
@@ -140,7 +162,8 @@ export class AnalyticsService {
 
   // ── Patient Lifetime Value ─────────────────────────────────────────────────
 
-  async getPatientLTV(clinicId: string) {
+  async getPatientLTV(clinicId: string, actor?: AnalyticsActor) {
+    const sc = this.ownershipScope(clinicId, requireActor(actor));
     // Top 20 patients by LTV
     const top = await this.prisma.$queryRaw<
       { patient_id: string; full_name: string; ltv: number; visit_count: bigint; last_visit: Date | null }[]
@@ -154,9 +177,12 @@ export class AnalyticsService {
       FROM patients p
       LEFT JOIN invoices i ON i.patient_id = p.id
         AND i.status NOT IN ('cancelled','draft')
+        ${sc.inv}
       LEFT JOIN appointments a ON a.patient_id = p.id
         AND a.status = 'completed'
+        ${sc.apt}
       WHERE p.clinic_id = ${clinicId}::uuid
+        ${sc.pat}
       GROUP BY p.id, p.full_name
       ORDER BY ltv DESC
       LIMIT 20
@@ -181,7 +207,9 @@ export class AnalyticsService {
         FROM patients p
         LEFT JOIN invoices i ON i.patient_id = p.id
           AND i.status NOT IN ('cancelled','draft')
+        ${sc.inv}
         WHERE p.clinic_id = ${clinicId}::uuid
+        ${sc.pat}
         GROUP BY p.id
       ) sub
       GROUP BY bucket
@@ -195,7 +223,9 @@ export class AnalyticsService {
         FROM patients p
         LEFT JOIN invoices i ON i.patient_id = p.id
           AND i.status NOT IN ('cancelled','draft')
+        ${sc.inv}
         WHERE p.clinic_id = ${clinicId}::uuid
+        ${sc.pat}
         GROUP BY p.id
       ) sub
       WHERE sub.ltv > 0
@@ -219,7 +249,10 @@ export class AnalyticsService {
 
   // ── No-show analysis ───────────────────────────────────────────────────────
 
-  async getNoShowAnalysis(clinicId: string, months = 6) {
+  async getNoShowAnalysis(clinicId: string, months = 6, actor?: AnalyticsActor) {
+    const who = requireActor(actor);
+    const own  = who.role === 'dentist' ? Prisma.sql`AND dentist_id = ${who.id}::uuid` : Prisma.empty;     // R2-01d (D2): a dentist sees only their own metrics
+    const ownA = who.role === 'dentist' ? Prisma.sql`AND a.dentist_id = ${who.id}::uuid` : Prisma.empty;
     const since = new Date(now_months_ago(months));
 
     // Monthly no-show rate
@@ -237,6 +270,7 @@ export class AnalyticsService {
       FROM appointments
       WHERE clinic_id = ${clinicId}::uuid
         AND appointment_date >= ${since}
+        ${own}
       GROUP BY TO_CHAR(appointment_date, 'YYYY-MM')
       ORDER BY month
     `;
@@ -257,6 +291,7 @@ export class AnalyticsService {
       JOIN users u ON u.id = a.dentist_id
       WHERE a.clinic_id = ${clinicId}::uuid
         AND a.appointment_date >= ${since}
+        ${ownA}
       GROUP BY u.id, u.full_name
       ORDER BY rate DESC
     `;
@@ -277,6 +312,7 @@ export class AnalyticsService {
       FROM appointments
       WHERE clinic_id = ${clinicId}::uuid
         AND appointment_date >= ${since}
+        ${own}
       GROUP BY dow, day_name
       ORDER BY dow
     `;
@@ -372,7 +408,7 @@ export class AnalyticsService {
                  COALESCE(SUM(amount), 0)::FLOAT AS revenue,
                  COUNT(*)::bigint                AS payments
           FROM payments
-          WHERE clinic_id = ${clinicId}::uuid AND paid_at >= ${since}
+          WHERE clinic_id = ${clinicId}::uuid AND paid_at >= ${since} AND ${UNFLAGGED_PAYMENT_SQL}
           GROUP BY TO_CHAR(paid_at, 'YYYY-MM') ORDER BY period`,
         this.prisma.$queryRaw<ApptRow[]>`
           SELECT TO_CHAR(appointment_date, 'YYYY-MM') AS period,
@@ -396,7 +432,7 @@ export class AnalyticsService {
                  COALESCE(SUM(amount), 0)::FLOAT AS revenue,
                  COUNT(*)::bigint                AS payments
           FROM payments
-          WHERE clinic_id = ${clinicId}::uuid AND paid_at >= ${since}
+          WHERE clinic_id = ${clinicId}::uuid AND paid_at >= ${since} AND ${UNFLAGGED_PAYMENT_SQL}
           GROUP BY TO_CHAR(paid_at, 'YYYY') ORDER BY period`,
         this.prisma.$queryRaw<ApptRow[]>`
           SELECT TO_CHAR(appointment_date, 'YYYY') AS period,
@@ -438,7 +474,9 @@ export class AnalyticsService {
 
   // ── Dentist performance ────────────────────────────────────────────────────
 
-  async getDentistPerformance(clinicId: string, months = 3) {
+  async getDentistPerformance(clinicId: string, months = 3, actor?: AnalyticsActor) {
+    const who = requireActor(actor);
+    const ownA = who.role === 'dentist' ? Prisma.sql`AND a.dentist_id = ${who.id}::uuid` : Prisma.empty;   // R2-01d (D2)
     const since = new Date(now_months_ago(months));
 
     const rows = await this.prisma.$queryRaw<{
@@ -460,6 +498,7 @@ export class AnalyticsService {
         AND i.status NOT IN ('cancelled','draft')
       WHERE a.clinic_id = ${clinicId}::uuid
         AND a.appointment_date >= ${since}
+        ${ownA}
       GROUP BY u.id, u.full_name
       ORDER BY completed DESC
     `;
@@ -479,8 +518,12 @@ export class AnalyticsService {
 
   // ── Predictive: inactive patients ─────────────────────────────────────────
 
-  async getInactivePatients(clinicId: string, inactiveDays = 90, limit = 50) {
+  async getInactivePatients(clinicId: string, inactiveDays = 90, limit = 50, actor?: { id: string; role: string }) {
     const cutoff = new Date(Date.now() - inactiveDays * 864e5);
+    // R2-01c (D5): fail closed. A dentist sees only patients they have treated, with names only; intake roles and admins keep the full recall list.
+    if (!actor || typeof actor.id !== 'string' || !actor.id) throw new ForbiddenException('Access denied');
+    if (actor.role === 'dentist') return this.getOwnInactivePatients(clinicId, actor.id, cutoff, limit);
+    if (!['receptionist', 'clinic_admin', 'super_admin'].includes(actor.role)) throw new ForbiddenException('Access denied');
 
     const rows = await this.prisma.$queryRaw<{
       patient_id: string; full_name: string; phone: string | null;
@@ -521,9 +564,61 @@ export class AnalyticsService {
     }));
   }
 
+  /** Dentist view: ownership and the inactivity clock both come from THIS dentist's appointments, enforced in SQL; no phone, no LTV. */
+  private async getOwnInactivePatients(clinicId: string, dentistId: string, cutoff: Date, limit: number) {
+    const rows = await this.prisma.$queryRaw<{ patient_id: string; full_name: string; last_visit: Date | null; total_visits: number }[]>`
+      SELECT q.patient_id, q.full_name, q.last_visit, q.total_visits
+      FROM (
+        SELECT
+          p.id AS patient_id,
+          p.full_name,
+          (SELECT MAX(x.appointment_date) FROM appointments x
+             WHERE x.patient_id = p.id AND x.clinic_id = p.clinic_id AND x.dentist_id = ${dentistId}::uuid AND x.status = 'completed') AS last_visit,
+          (SELECT COUNT(*)::int FROM appointments x
+             WHERE x.patient_id = p.id AND x.clinic_id = p.clinic_id AND x.dentist_id = ${dentistId}::uuid AND x.status = 'completed') AS total_visits
+        FROM patients p
+        WHERE p.clinic_id = ${clinicId}::uuid
+          AND p.is_active = TRUE
+          AND EXISTS (SELECT 1 FROM appointments o
+                       WHERE o.patient_id = p.id AND o.clinic_id = p.clinic_id AND o.dentist_id = ${dentistId}::uuid)
+      ) q
+      WHERE q.last_visit IS NULL OR q.last_visit <= ${cutoff}
+      ORDER BY q.last_visit ASC NULLS FIRST
+      LIMIT ${limit}
+    `;
+    return rows.map(r => {
+      const days = r.last_visit ? Math.floor((Date.now() - new Date(r.last_visit).getTime()) / 864e5) : null;
+      return {
+        patientId:    r.patient_id,
+        fullName:     r.full_name,
+        lastVisit:    r.last_visit,
+        daysInactive: days,
+        totalVisits:  r.total_visits,
+        riskLevel:    risk_level(days),
+      };
+    });
+  }
+
+  /**
+   * R2-01d (D9): SQL fragments that confine a dentist (who holds an explicit revenue grant) to patients they treat and to the
+   * invoices/visits of THEIR OWN appointments. Empty for clinic-wide roles.
+   */
+  private ownershipScope(clinicId: string, actor: AnalyticsActor) {
+    if (actor.role !== 'dentist') return { inv: Prisma.empty, apt: Prisma.empty, pat: Prisma.empty };
+    return {
+      // O-8 D1: explicit owner, or (no explicit owner) the dentist of the invoice's appointment; ownerless manual invoices match neither
+      inv: Prisma.sql`AND (i.dentist_id = ${actor.id}::uuid OR (i.dentist_id IS NULL AND i.appointment_id IN (SELECT ox.id FROM appointments ox WHERE ox.clinic_id = ${clinicId}::uuid AND ox.dentist_id = ${actor.id}::uuid)))`,
+      apt: Prisma.sql`AND a.dentist_id = ${actor.id}::uuid`,
+      pat: Prisma.sql`AND EXISTS (SELECT 1 FROM appointments o WHERE o.patient_id = p.id AND o.clinic_id = p.clinic_id AND o.dentist_id = ${actor.id}::uuid)`,
+    };
+  }
+
   // ── Predictive: high-value patients ───────────────────────────────────────
 
-  async getHighValuePatients(clinicId: string, limit = 30) {
+  async getHighValuePatients(clinicId: string, limit = 30, actor?: AnalyticsActor) {
+    const who = requireActor(actor);
+    const sc = this.ownershipScope(clinicId, who);
+    const isDentist = who.role === 'dentist';
     const rows = await this.prisma.$queryRaw<{
       patient_id: string; full_name: string; phone: string | null;
       ltv: number; visit_count: bigint; avg_invoice: number;
@@ -541,10 +636,13 @@ export class AnalyticsService {
       FROM patients p
       LEFT JOIN invoices i ON i.patient_id = p.id
         AND i.status NOT IN ('cancelled','draft')
+        ${sc.inv}
       LEFT JOIN appointments a ON a.patient_id = p.id
         AND a.status = 'completed'
+        ${sc.apt}
       WHERE p.clinic_id = ${clinicId}::uuid
         AND p.is_active = TRUE
+        ${sc.pat}
       GROUP BY p.id, p.full_name, p.phone, p.last_visit_date, p.outstanding_balance
       HAVING COALESCE(SUM(i.total_amount), 0) > 0
       ORDER BY ltv DESC
@@ -558,12 +656,12 @@ export class AnalyticsService {
     return rows.map((r, idx) => ({
       patientId:   r.patient_id,
       fullName:    r.full_name,
-      phone:       r.phone,
+      ...(isDentist ? {} : { phone: r.phone }),   // R2-01d (D9): a dentist gets names only
       ltv:         Number(r.ltv),
       visitCount:  Number(r.visit_count),
       avgInvoice:  Math.round(Number(r.avg_invoice)),
       lastVisit:   r.last_visit,
-      outstanding: Number(r.outstanding),
+      ...(isDentist ? {} : { outstanding: Number(r.outstanding) }),   // a clinic-wide balance is not attributable to one dentist
       tier:        idx < Math.ceil(total * 0.1) ? 'platinum' : idx < Math.ceil(total * 0.3) ? 'gold' : 'silver',
     }));
   }
@@ -584,8 +682,8 @@ export class AnalyticsService {
     return this.toCsv(headers, rows);
   }
 
-  async exportPatientLtvCsv(clinicId: string) {
-    const { topPatients } = await this.getPatientLTV(clinicId);
+  async exportPatientLtvCsv(clinicId: string, actor?: AnalyticsActor) {
+    const { topPatients } = await this.getPatientLTV(clinicId, actor);
     const headers = ['Patient', 'LTV (₹)', 'Visits', 'Last Visit'];
     const rows = topPatients.map(p => [
       p.fullName,

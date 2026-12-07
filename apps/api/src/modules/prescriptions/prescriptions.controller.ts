@@ -23,7 +23,8 @@ import { PrescriptionsService } from './prescriptions.service';
 import {
   CreatePrescriptionDto, CreateTemplateDto,
 } from './dto/create-prescription.dto';
-import { ClinicId } from '../../common/decorators/current-user.decorator';
+import { ClinicId, CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthenticatedUser } from '../../common/types/request.types';
 import { RequirePermission } from '../../common/decorators/permissions.decorator';
 
 // ── Patient prescriptions ─────────────────────────────────────────────────────
@@ -42,8 +43,9 @@ export class PrescriptionsController {
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Body() dto: CreatePrescriptionDto,
+    @CurrentUser()                     user:      AuthenticatedUser,
   ) {
-    return this.svc.create(clinicId, patientId, dto);
+    return this.svc.create(clinicId, patientId, dto, { id: user.id, role: user.role });
   }
 
   @Get()
@@ -52,20 +54,23 @@ export class PrescriptionsController {
   list(
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
+    @CurrentUser()                     user:      AuthenticatedUser,
     @Query('page')  page  = 1,
     @Query('limit') limit = 20,
   ) {
-    return this.svc.findAll(clinicId, patientId, +page, +limit);
+    return this.svc.findAll(clinicId, patientId, +page, +limit, { id: user.id, role: user.role });
   }
 
   @Get(':rxId')
   @RequirePermission('treatments:read')
   @ApiOperation({ summary: 'Get a single prescription with all items' })
   findOne(
-    @ClinicId()                      clinicId: string,
-    @Param('rxId', ParseUUIDPipe)    rxId:     string,
+    @ClinicId()                        clinicId:  string,
+    @Param('patientId', ParseUUIDPipe) patientId: string,
+    @Param('rxId', ParseUUIDPipe)      rxId:      string,
+    @CurrentUser()                     user:      AuthenticatedUser,
   ) {
-    return this.svc.findOne(clinicId, rxId);
+    return this.svc.findOne(clinicId, patientId, rxId, { id: user.id, role: user.role });
   }
 
   @Get(':rxId/pdf')
@@ -73,12 +78,15 @@ export class PrescriptionsController {
   @ApiOperation({ summary: 'Download prescription as PDF' })
   @ApiProduces('application/pdf')
   async downloadPdf(
-    @ClinicId()                   clinicId: string,
-    @Param('rxId', ParseUUIDPipe) rxId:     string,
+    @ClinicId()                        clinicId:  string,
+    @Param('patientId', ParseUUIDPipe) patientId: string,
+    @Param('rxId', ParseUUIDPipe)      rxId:      string,
+    @CurrentUser()                     user:      AuthenticatedUser,
     @Res() res: Response,
   ) {
-    const buffer = await this.svc.generatePdf(clinicId, rxId);
-    const rx     = await this.svc.findOne(clinicId, rxId);
+    const actor  = { id: user.id, role: user.role };
+    const buffer = await this.svc.generatePdf(clinicId, patientId, rxId, actor);
+    const rx     = { id: rxId };
 
     res.set({
       'Content-Type':        'application/pdf',

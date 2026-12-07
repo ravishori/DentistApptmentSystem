@@ -151,29 +151,29 @@ d('route security on PostgreSQL', () => {
     });
 
     it('clinic A cannot change the status of clinic B\'s appointment (404, row untouched)', async () => {
-      await expect(svc.updateStatus(A, apptB, { status: 'confirmed' } as any, docA)).rejects.toThrow(/not found/i);
+      await expect(svc.updateStatus(A, apptB, { status: 'confirmed' } as any, { id: docA, role: 'clinic_admin' })).rejects.toThrow(/not found/i);
       expect((await prisma.appointment.findUniqueOrThrow({ where: { id: apptB } })).status).toBe('scheduled');
     });
     it('clinic A cannot cancel clinic B\'s appointment', async () => {
-      await expect(svc.updateStatus(A, apptB, { status: 'cancelled', reason: 'x' } as any, docA)).rejects.toThrow(/not found/i);
+      await expect(svc.updateStatus(A, apptB, { status: 'cancelled', reason: 'x' } as any, { id: docA, role: 'clinic_admin' })).rejects.toThrow(/not found/i);
       expect((await prisma.appointment.findUniqueOrThrow({ where: { id: apptB } })).status).toBe('scheduled');
     });
     it('clinic A cannot reschedule clinic B\'s appointment', async () => {
-      await expect(svc.reschedule(A, apptB, { date: day, startTime: '10:00' } as any, docA)).rejects.toThrow(/not found/i);
+      await expect(svc.reschedule(A, apptB, { date: day, startTime: '10:00' } as any, { id: docA, role: 'clinic_admin' })).rejects.toThrow(/not found/i);
     });
     it('clinic A cannot read clinic B\'s appointment', async () => {
-      await expect(svc.findOne(A, apptB)).rejects.toThrow(/not found/i);
+      await expect(svc.findOne(A, apptB, { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow(/not found/i);
     });
     it('clinic A cannot book clinic B\'s patient or clinic B\'s dentist', async () => {
       const base = { date: day, startTime: '09:00', type: 'consultation' } as any;
-      await expect(svc.book(A, docA, { ...base, patientId: patB, dentistId: docA })).rejects.toThrow(/Patient not found/);
-      await expect(svc.book(A, docA, { ...base, patientId: patA, dentistId: docB })).rejects.toThrow(/Dentist not found/);
+      await expect(svc.book(A, { id: docA, role: 'clinic_admin' }, { ...base, patientId: patB, dentistId: docA })).rejects.toThrow(/Patient not found/);
+      await expect(svc.book(A, { id: docA, role: 'clinic_admin' }, { ...base, patientId: patA, dentistId: docB })).rejects.toThrow(/Dentist not found/);
     });
     it('clinic A cannot take clinic B\'s slot even with its own patient (slot lookup is clinic-scoped)', async () => {
-      await expect(svc.book(A, docA, { date: day, startTime: '10:00', type: 'consultation', patientId: patA, dentistId: docA } as any)).rejects.toThrow(/No available slot/);
+      await expect(svc.book(A, { id: docA, role: 'clinic_admin' }, { date: day, startTime: '10:00', type: 'consultation', patientId: patA, dentistId: docA } as any)).rejects.toThrow(/No available slot/);
     });
     it('the owner clinic can still operate on its own appointment', async () => {
-      const r = await svc.updateStatus(B, apptB, { status: 'confirmed' } as any, docB);
+      const r = await svc.updateStatus(B, apptB, { status: 'confirmed' } as any, { id: docB, role: 'clinic_admin' });
       expect(r.status).toBe('confirmed');
     });
   });

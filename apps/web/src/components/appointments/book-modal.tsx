@@ -1,9 +1,10 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
-import { appointmentsApi, usersApi } from '@/lib/api';
+import { appointmentsApi, patientsApi, usersApi } from '@/lib/api';
 import { describeApiError } from '@/lib/api-error';
+import { formatDentist } from '@/lib/utils';
 import { buildBookingPayload } from '@/lib/payloads';
 import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,19 +12,51 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { X, Calendar, Clock } from 'lucide-react';
 import { ModalBehavior } from '@/components/ui/modal-behavior';
+import { PatientPicker } from './patient-picker';
+import type { PickablePatient } from '@/lib/patient-picker';
+import { prefillView } from '@/lib/booking-entry';
+import { useAuth } from '@/lib/auth';
 
-interface Props { onClose: () => void; defaultDate?: string; }
+interface Props { onClose: () => void; defaultDate?: string; /** Patient to preselect (booking started from a patient record). Fetched through the clinic-scoped API. */ initialPatientId?: string; /** The link named a patient but the id was unusable; nothing is requested, a notice is shown. */ initialPatientInvalid?: boolean; }
 
 const APPT_TYPES = [
   'consultation', 'cleaning', 'filling', 'extraction',
   'root_canal', 'crown', 'braces', 'followup', 'emergency',
 ];
 
-export function BookAppointmentModal({ onClose, defaultDate }: Props) {
+export function BookAppointmentModal({ onClose, defaultDate, initialPatientId, initialPatientInvalid }: Props) {
   const qc = useQueryClient();
+  const uid = useId();
+  const { user } = useAuth();
   const [selectedDentist, setSelectedDentist] = useState('');
   const [selectedDate, setSelectedDate] = useState(defaultDate ?? '');
+  const [patient, setPatient] = useState<PickablePatient | null>(null);
+  const [patientMissing, setPatientMissing] = useState(false);
   const { register, handleSubmit, formState: { errors } } = useForm();
+
+  // Preselect the patient once. The lookup is the ordinary clinic-scoped GET; if it fails (not found, no access, network) the
+  // picker simply stays usable and an inline notice says so. A later manual choice is never overwritten.
+  const prefillQ = useQuery({
+    queryKey: ['patient', initialPatientId],
+    queryFn: () => patientsApi.findOne(initialPatientId as string),
+    enabled: !!initialPatientId,
+  });
+  const prefilled = useRef(false);
+  const view = prefillView({ requestedId: initialPatientId, hasPatient: !!patient, alreadyApplied: prefilled.current, isLoading: prefillQ.isLoading, isError: prefillQ.isError, data: prefillQ.data });
+  // The picker's search box unmounts when the patient is preselected; hand focus to the next required field (Dentist)
+  // instead of letting it fall to <body>. Only when focus really was lost, so a user already typing elsewhere is left alone.
+  const focusDentistNext = useRef(false);
+  useEffect(() => {
+    if (view.apply && !prefilled.current) { prefilled.current = true; focusDentistNext.current = true; setPatient(view.apply); }
+  }, [view.apply]);
+  useEffect(() => {
+    if (!patient || !focusDentistNext.current) return;
+    focusDentistNext.current = false;
+    const a = document.activeElement;
+    if (!a || a === document.body) document.getElementById(`${uid}-dentist`)?.focus();
+  }, [patient, uid]);
+  const prefillFailed = view.notice === 'failed' || (!!initialPatientInvalid && !initialPatientId && !patient);
+  const prefillLoading = view.notice === 'loading';
 
   const { data: dentists } = useQuery({
     queryKey: ['dentists'],
@@ -50,7 +83,8 @@ export function BookAppointmentModal({ onClose, defaultDate }: Props) {
   const onSubmit = (data: any) => {
     // double-submit protection: ignore a second submit while the first request is still pending
     if (book.isPending) return;
-    book.mutate(buildBookingPayload(data, selectedDentist, selectedDate));
+    if (!patient) { setPatientMissing(true); return; }
+    book.mutate(buildBookingPayload({ ...data, patientId: patient.id }, selectedDentist, selectedDate));
   };
 
   return (
@@ -67,33 +101,38 @@ export function BookAppointmentModal({ onClose, defaultDate }: Props) {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-            <div>
-              <label className="label">Patient ID *</label>
-              <Input
-                {...register('patientId', { required: true })}
-                placeholder="Patient UUID or code"
-                error={!!errors.patientId}
+            <div role="group" aria-labelledby={`${uid}-patient`}>
+              <span className="label" id={`${uid}-patient`}>Patient *</span>
+              {prefillLoading && <p role="status" className="mb-1 text-xs text-muted-foreground">Loading the selected patient…</p>}
+              {prefillFailed && <p role="status" className="mb-1 text-xs text-amber-700">Could not load that patient. Search for them below.</p>}
+              <PatientPicker
+                value={patient}
+                onChange={(p) => { setPatient(p); setPatientMissing(false); }}
+                invalid={patientMissing}
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label">Dentist *</label>
+                <label className="label" htmlFor={`${uid}-dentist`}>Dentist *</label>
                 <select
+                  id={`${uid}-dentist`}
                   className="input-base w-full"
                   value={selectedDentist}
                   onChange={(e) => setSelectedDentist(e.target.value)}
                   required
                 >
                   <option value="">Select dentist</option>
-                  {dentists?.map((d: any) => (
-                    <option key={d.id} value={d.id}>Dr. {d.fullName}</option>
+                  {/* The API refuses a dentist booking into another dentist's slots (R2-01b), so a dentist is offered only themselves */}
+                  {dentists?.filter((d: any) => user?.role !== 'dentist' || d.id === user.id).map((d: any) => (
+                    <option key={d.id} value={d.id}>{formatDentist(d.fullName)}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="label">Date *</label>
+                <label className="label" htmlFor={`${uid}-date`}>Date *</label>
                 <Input
+                  id={`${uid}-date`}
                   type="date"
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
@@ -104,8 +143,9 @@ export function BookAppointmentModal({ onClose, defaultDate }: Props) {
             </div>
 
             <div>
-              <label className="label">Time Slot *</label>
+              <label className="label" htmlFor={`${uid}-slot`}>Time Slot *</label>
               <select
+                id={`${uid}-slot`}
                 {...register('startTime', { required: true })}
                 className="input-base w-full"
               >
@@ -124,8 +164,9 @@ export function BookAppointmentModal({ onClose, defaultDate }: Props) {
             </div>
 
             <div>
-              <label className="label">Appointment Type *</label>
+              <label className="label" htmlFor={`${uid}-type`}>Appointment Type *</label>
               <select
+                id={`${uid}-type`}
                 {...register('type', { required: true })}
                 className="input-base w-full"
               >
@@ -138,8 +179,9 @@ export function BookAppointmentModal({ onClose, defaultDate }: Props) {
             </div>
 
             <div>
-              <label className="label">Chief Complaint</label>
+              <label className="label" htmlFor={`${uid}-complaint`}>Chief Complaint</label>
               <Input
+                id={`${uid}-complaint`}
                 {...register('chiefComplaint')}
                 placeholder="e.g. Toothache upper right (optional)"
               />
