@@ -68,24 +68,44 @@ jobs:
         working-directory: apps/api
         run: npx jest --ci --json --outputFile="$RUNNER_TEMP/api-jest.json"
       # Skips must be explicit: with no database only the DB-backed (*.int.spec.ts) bodies may skip (they run in api-db-integration).
-      # No other skip is allowed in this scope (the allow-list below is empty). Any other skipped/todo test is a hidden skip and fails the job.
+      # Any OTHER skipped/todo test is a hidden skip and fails the job, EXCEPT the exact approvals below (spec path = exact skip count).
+      # An approval is exact in both directions: more skips, fewer skips (including zero) or a spec missing from the run all fail.
+      # dashboard-calendar-dates.spec.ts: its 17 time-zone assertions (describe ZONECHILD) are skipped in the parent run on purpose; they execute
+      # inside 4 child jest processes (one per zone) spawned by the 4 "driver:" tests of the same spec. The driver guard below requires all 4 to
+      # be present and passed (not skipped), so the 17 are never silently unexecuted.
       - name: Fail on hidden skips and print the skip summary
         env:
-          ALLOWED_SKIP_SPECS: ""
+          APPROVED_SKIPS: "modules/analytics/dashboard-calendar-dates.spec.ts=17"
+          REQUIRED_DRIVER_PASSES: "modules/analytics/dashboard-calendar-dates.spec.ts=4"
         run: |
           node -e '
             const r = JSON.parse(require("fs").readFileSync(process.env.RUNNER_TEMP + "/api-jest.json", "utf8"));
-            const allowed = (process.env.ALLOWED_SKIP_SPECS || "").split(/\s+/).filter(Boolean);
-            let skippedInt = 0, skippedDriver = 0; const hidden = [];
+            const pairs = (v) => { const m = {}; (v || "").split(/\s+/).filter(Boolean).forEach((e) => { const i = e.lastIndexOf("="); m[e.slice(0, i)] = Number(e.slice(i + 1)); }); return m; };
+            const approved = pairs(process.env.APPROVED_SKIPS), drivers = pairs(process.env.REQUIRED_DRIVER_PASSES);
+            const SKIPPED = ["pending", "skipped", "todo", "disabled"];
+            let skippedInt = 0, skippedApproved = 0; const hidden = [], seen = new Set();
             for (const s of r.testResults) {
               const n = s.name.split(String.fromCharCode(92)).join("/").replace(/^.*\/apps\/api\/src\//, ""); const isInt = /\.int\.spec\.ts$/.test(n);
-              const p = (s.assertionResults || []).filter((t) => ["pending", "skipped", "todo", "disabled"].includes(t.status)).length;
-              if (isInt) skippedInt += p; else if (allowed.includes(n)) skippedDriver += p; else if (p) hidden.push(n + " (" + p + ")");
+              const a = s.assertionResults || [];
+              const p = a.filter((t) => SKIPPED.includes(t.status)).length;
+              if (isInt) { skippedInt += p; continue; }
+              if (Object.prototype.hasOwnProperty.call(approved, n)) {
+                seen.add(n);
+                if (p !== approved[n]) hidden.push(n + " (" + p + " skipped; approved exactly " + approved[n] + ")"); else skippedApproved += p;
+              } else if (p) hidden.push(n + " (" + p + ")");
+              if (Object.prototype.hasOwnProperty.call(drivers, n)) {
+                const d = a.filter((t) => String((t.ancestorTitles || [])[0] || "").startsWith("driver:"));
+                const ok = d.filter((t) => t.status === "passed").length;
+                if (d.length !== drivers[n] || ok !== drivers[n]) hidden.push(n + " (driver tests: " + d.length + " present, " + ok + " passed; required " + drivers[n] + " passed)");
+                seen.add("driver:" + n);
+              }
             }
+            for (const n of Object.keys(approved)) if (!seen.has(n)) hidden.push(n + " (approved spec missing from the run)");
+            for (const n of Object.keys(drivers)) if (!seen.has("driver:" + n)) hidden.push(n + " (driver spec missing from the run)");
             console.log("suites: " + r.numPassedTestSuites + " passed, " + r.numFailedTestSuites + " failed, " + r.numTotalTestSuites + " total");
             console.log("tests: " + r.numPassedTests + " passed, " + r.numFailedTests + " failed, " + r.numPendingTests + " skipped");
             console.log("skipped inside *.int.spec.ts (run by api-db-integration): " + skippedInt);
-            console.log("skipped by design in the time-zone driver spec: " + skippedDriver);
+            console.log("skipped by approval, pinned exactly (time-zone child suites, executed by the driver tests): " + skippedApproved);
             if (hidden.length) { console.log("::error::hidden skips: " + hidden.join(", ")); process.exit(1); }
           '
 
