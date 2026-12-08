@@ -89,6 +89,8 @@ describe('2. diagnosis DTO', () => {
     ['unknown severity', { description: 'x', severity: 'critical' }], ['non-string severity', { description: 'x', severity: 3 }],
     ['icd with spaces', { description: 'x', icdCode: 'K02 1' }], ['icd over 20', { description: 'x', icdCode: 'K'.repeat(21) }], ['icd with markup', { description: 'x', icdCode: '<b>' }],
   ])('%s -> 400 and the service is not called', async (_n, body) => { expect(await D(body)).toBe(400); expect(ehr.addDiagnosis).not.toHaveBeenCalled(); });
+  it.each([51, 55, 61, 65, 71, 75, 81, 85])('CH-1 primary FDI %s is accepted on a diagnosis', async (n) => { expect(await D({ description: 'x', fdiNumber: n })).toBe(201); });
+  it.each([50, 56, 60, 66, 70, 76, 80, 86])('CH-1 FDI %s is rejected on a diagnosis', async (n) => { expect(await D({ description: 'x', fdiNumber: n })).toBe(400); expect(ehr.addDiagnosis).not.toHaveBeenCalled(); });
   it.each([11, 18, 21, 28, 31, 38, 41, 48])('FDI %s is accepted', async (n) => { expect(await D({ description: 'x', fdiNumber: n })).toBe(201); });
   it('non-UUID visit id -> 400', async () => { expect(await call('POST', `${E}/visits/not-a-uuid/diagnoses`, 'dentist', { description: 'x' })).toBe(400); });
 });
@@ -139,6 +141,13 @@ describe('4/5. tooth and bulk DTOs', () => {
     ['FDI 49', { fdiNumbers: [49], condition: 'watch' }], ['non-integer', { fdiNumbers: [11.5], condition: 'watch' }], ['strings', { fdiNumbers: ['11'], condition: 'watch' }],
     ['33 entries', { fdiNumbers: Array.from({ length: 33 }, (_, i) => i + 1), condition: 'watch' }], ['not an array', { fdiNumbers: 11, condition: 'watch' }], ['bad condition', { fdiNumbers: [11], condition: 'x' }],
   ])('bulk: %s -> 400', async (_n, b) => { expect(await B(b)).toBe(400); expect(ehr.bulkUpdateTeeth).not.toHaveBeenCalled(); });
+  it.each([[[51, 55, 61, 65, 71, 75, 81, 85]], [[11, 51]], [[85]]])('CH-1 bulk: primary and mixed lists %j are accepted', async (list) => { expect(await B({ fdiNumbers: list, condition: 'watch' })).toBe(200); });
+  it.each([[[50]], [[56]], [[60]], [[66]], [[70]], [[76]], [[80]], [[86]], [[11, 56]], [[51.5]], [['51']]])('CH-1 bulk: %j -> 400, service not called', async (list) => { expect(await B({ fdiNumbers: list, condition: 'watch' })).toBe(400); expect(ehr.bulkUpdateTeeth).not.toHaveBeenCalled(); });
+  it('CH-1 bulk: all 52 supported teeth are allowed, 53 entries are not', async () => {
+    const all = [11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 51, 52, 53, 54, 55, 61, 62, 63, 64, 65, 71, 72, 73, 74, 75, 81, 82, 83, 84, 85];
+    expect(await B({ fdiNumbers: all, condition: 'healthy' })).toBe(200);
+    ehr.bulkUpdateTeeth.mockClear(); expect(await B({ fdiNumbers: [...all, 99], condition: 'healthy' })).toBe(400); expect(ehr.bulkUpdateTeeth).not.toHaveBeenCalled();
+  });
   it('bulk: all 32 teeth is allowed', async () => {
     const all = [11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48];
     expect(await B({ fdiNumbers: all, condition: 'healthy' })).toBe(200);

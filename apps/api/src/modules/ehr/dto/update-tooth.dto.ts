@@ -1,7 +1,7 @@
 import {
   IsEnum, IsOptional, IsString, IsArray, IsInt, IsIn, IsEmpty, ArrayMinSize, ArrayMaxSize, ArrayUnique, MaxLength,
 } from 'class-validator';
-import { ALL_FDI } from '../fdi';
+import { SUPPORTED_FDI } from '../fdi';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export enum ToothCondition {
@@ -50,8 +50,8 @@ export class UpdateToothDto {
 }
 
 export class BulkUpdateToothDto {
-  @ApiProperty({ type: [Number], description: 'FDI tooth numbers 11–48' })
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @ArrayUnique() @IsInt({ each: true }) @IsIn(ALL_FDI as number[], { each: true })
+  @ApiProperty({ type: [Number], description: 'FDI tooth numbers: permanent 11–18, 21–28, 31–38, 41–48; primary 51–55, 61–65, 71–75, 81–85' })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(SUPPORTED_FDI.length) @ArrayUnique() @IsInt({ each: true }) @IsIn(SUPPORTED_FDI as number[], { each: true })
   fdiNumbers!: number[];
 
   @ApiProperty({ enum: ToothCondition })

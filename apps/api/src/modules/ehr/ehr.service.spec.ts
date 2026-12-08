@@ -7,7 +7,7 @@ jest.setTimeout(30_000);
 
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { EhrService } from './ehr.service';
-import { ALL_FDI } from './fdi';
+import { ALL_FDI, SUPPORTED_FDI } from './fdi';
 
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x), (_k, v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? new Date(v) : v));
 const unique = (code = 'P2002') => Object.assign(new Error('unique'), { code });
@@ -62,6 +62,15 @@ function makeDb(hooks: { failAfterVisitCreate?: boolean; chartRace?: boolean } =
     },
     tooth: {
       findFirst: async ({ where }: any) => { const t = st.teeth.find((x) => m(x, where)); return t ? { ...t, history: [...t.history] } : null; },
+      // CH-1: ON CONFLICT DO NOTHING on (chartId, fdiNumber), like Prisma createMany({ skipDuplicates: true }) on the unique key
+      createMany: async ({ data, skipDuplicates }: any) => {
+        let count = 0;
+        for (const d of data) {
+          if (st.teeth.some((x) => x.chartId === d.chartId && x.fdiNumber === d.fdiNumber)) { if (skipDuplicates) continue; throw unique(); }
+          st.teeth.push({ id: id(), condition: 'healthy', affectedSurfaces: [], notes: null, history: [], ...d }); count++;
+        }
+        return { count };
+      },
       update: async ({ where, data }: any) => {
         const t = st.teeth.find((x) => x.id === where.id)!;
         for (const [k, v] of Object.entries<any>(data)) { if (k === 'history') t.history = [...t.history, v.push]; else if (v !== undefined) t[k] = v; }
@@ -189,6 +198,50 @@ describe('5. affectedSurfaces is preserved when omitted; treatmentNote is reject
     const t = setup(); await expect(t.svc.updateTooth(t.ca, t.pa.id, 16, { condition: 'filled' as any, treatmentNote: 'RCT planned' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(/treatmentNote is not supported/);
     expect(t.st.teeth.every((x: any) => x.history.length === 0)).toBe(true);
     await expect(t.svc.updateTooth(t.ca, t.pa.id, 16, { condition: 'filled' as any, treatmentNote: '' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).resolves.toBeDefined();
+  });
+  describe('CH-1 per-tooth dentition (mixed dentition in one chart)', () => {
+    const ACT = { id: 'r2-01d-test-actor', role: 'clinic_admin' };
+    it('a new chart still holds exactly the 32 permanent teeth (no primary rows are pre-created)', async () => {
+      const t = setup(); const chart: any = await t.svc.getOrCreateChart(t.ca, t.pa.id, ACT);
+      expect(chart.teeth.map((x: any) => x.fdiNumber)).toEqual([...ALL_FDI]); expect(t.st.teeth).toHaveLength(32);
+    });
+    it('a primary tooth is charted on first use: its row is created, then updated with history, in the same chart as permanent teeth', async () => {
+      const t = setup(); await t.svc.updateTooth(t.ca, t.pa.id, 16, { condition: 'decayed' as any }, ACT);
+      const p: any = await t.svc.updateTooth(t.ca, t.pa.id, 54, { condition: 'filled' as any, affectedSurfaces: ['occlusal'] as any }, ACT);
+      expect(p).toMatchObject({ fdiNumber: 54, condition: 'filled', affectedSurfaces: ['occlusal'], clinicId: t.ca }); expect(p.history).toHaveLength(1);
+      const chart: any = await t.svc.getOrCreateChart(t.ca, t.pa.id, ACT);
+      expect(chart.teeth.map((x: any) => x.fdiNumber)).toEqual([...ALL_FDI, 54].sort((a, b) => a - b));
+      expect(new Set(t.st.teeth.map((x: any) => x.chartId)).size).toBe(1);
+    });
+    it('charting the same primary tooth again reuses the row (no duplicate) and appends history', async () => {
+      const t = setup(); await t.svc.updateTooth(t.ca, t.pa.id, 85, { condition: 'watch' as any }, ACT);
+      const again: any = await t.svc.updateTooth(t.ca, t.pa.id, 85, { condition: 'extracted' as any }, ACT);
+      expect(t.st.teeth.filter((x: any) => x.fdiNumber === 85)).toHaveLength(1); expect(again.history).toHaveLength(2); expect(again.history[1]).toMatchObject({ condition: 'watch' });
+    });
+    it('bulk: a mixed permanent + primary list is applied in ascending order in one call; primary rows are created', async () => {
+      const t = setup(); const out: any[] = await t.svc.bulkUpdateTeeth(t.ca, t.pa.id, { fdiNumbers: [85, 11, 51, 16], condition: 'watch' as any }, ACT);
+      expect(out.map((x) => x.fdiNumber)).toEqual([11, 16, 51, 85]); expect(t.st.teeth).toHaveLength(34);
+    });
+    it('bulk is all-or-none: an unsupported number in the list changes nothing and creates no primary row', async () => {
+      const t = setup(); await expect(t.svc.bulkUpdateTeeth(t.ca, t.pa.id, { fdiNumbers: [51, 56], condition: 'watch' as any }, ACT)).rejects.toThrow(BadRequestException);
+      expect(t.st.teeth.some((x: any) => x.fdiNumber === 51)).toBe(false);
+    });
+    it('a primary tooth in another clinic\'s patient is still 404 and creates nothing (ownership checks are unchanged)', async () => {
+      const t = setup(); await expect(t.svc.updateTooth(t.ca, t.pb.id, 54, { condition: 'filled' as any }, ACT)).rejects.toThrow(NotFoundException);
+      await expect(t.svc.bulkUpdateTeeth(t.ca, t.pb.id, { fdiNumbers: [54], condition: 'watch' as any }, ACT)).rejects.toThrow(NotFoundException);
+      expect(t.st.teeth.some((x: any) => x.fdiNumber === 54)).toBe(false);
+    });
+    it.each([0, 10, 19, 29, 49, 50, 56, 60, 66, 70, 76, 80, 86, 99, 111, -51])('single-tooth update with unsupported FDI %i -> 400, nothing created', async (n) => {
+      const t = setup(); await expect(t.svc.updateTooth(t.ca, t.pa.id, n, { condition: 'filled' as any }, ACT)).rejects.toThrow(BadRequestException);
+      expect(t.st.teeth.every((x: any) => x.history.length === 0)).toBe(true);
+    });
+    it.each([[50], [56], [86], [51.5]])('bulk with unsupported number %j -> 400', async (list) => {
+      const t = setup(); await expect(t.svc.bulkUpdateTeeth(t.ca, t.pa.id, { fdiNumbers: [list as unknown as number], condition: 'watch' as any }, ACT)).rejects.toThrow(BadRequestException);
+    });
+    it('all 52 teeth can be charted in one bulk call', async () => {
+      const t = setup(); const out: any[] = await t.svc.bulkUpdateTeeth(t.ca, t.pa.id, { fdiNumbers: [...SUPPORTED_FDI], condition: 'healthy' as any }, ACT);
+      expect(out).toHaveLength(52); expect(t.st.teeth).toHaveLength(52);
+    });
   });
   it('an invalid FDI number is 400', async () => { const t = setup(); await expect(t.svc.updateTooth(t.ca, t.pa.id, 19, { condition: 'filled' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(BadRequestException); });
 });
