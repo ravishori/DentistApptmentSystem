@@ -1,7 +1,8 @@
 import {
-  IsEnum, IsNumber, IsOptional, IsString, IsDateString, Min,
+  IsEnum, IsNumber, IsOptional, IsString, IsDateString, Min, Max,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { MaxTwoDecimals, StrictJsonValue } from '../../../common/validators/money.validators';
 
 /**
  * Methods for recording manual (off-provider) payments against an invoice.
@@ -22,8 +23,8 @@ export enum ManualPaymentMethod {
 }
 
 export class RecordManualPaymentDto {
-  @ApiProperty({ description: 'Amount in INR' })
-  @IsNumber() @Min(0.01) amount: number;
+  @ApiProperty({ description: 'Amount in INR: a JSON number, at most 2 decimal places, 0.01 to 9,999,999,999.99 (NUMERIC(12,2))' })
+  @StrictJsonValue() @IsNumber() @MaxTwoDecimals() @Min(0.01) @Max(9_999_999_999.99) amount: number;
 
   @ApiProperty({ enum: ManualPaymentMethod })
   @IsEnum(ManualPaymentMethod) method: ManualPaymentMethod;

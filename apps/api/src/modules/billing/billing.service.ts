@@ -10,6 +10,8 @@ import { Prisma } from '@prisma/client';
 import { BillingLedgerService } from './billing-ledger.service';
 import { unflaggedPaymentWhere } from './reconciliation';
 import { BillingActor, assertBillingActor, invoiceOwnerScope } from './billing-privacy';
+import { calculateInvoice } from './invoice-calculation';
+import { MoneyError, basisPointsToDecimal, paiseToDecimal } from '../../common/money';
 
 @Injectable()
 export class BillingService {
@@ -49,68 +51,39 @@ export class BillingService {
       ownerId = dentist.id;
     }
 
+    // WP-BILL-1: integer-paise calculation (see invoice-calculation.ts for the rounding policy). Invalid money input is a 400, never a silent fix.
+    let calc: ReturnType<typeof calculateInvoice>;
+    try {
+      calc = calculateInvoice({ items: dto.items, discountPercent: dto.discountPercent, taxPercent: dto.taxPercent });
+    } catch (e) {
+      if (e instanceof MoneyError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    const dec = paiseToDecimal;   // exact two-decimal strings: Prisma passes them to NUMERIC(_,2) unchanged
+    const lines = dto.items.map((item, i) => ({
+      description:     item.description,
+      toothNumber:     item.toothNumber,
+      quantity:        calc.lines[i].quantity,
+      unitPrice:       dec(calc.lines[i].unitPricePaise),
+      discountPercent: basisPointsToDecimal(calc.lines[i].discountBp),
+      lineTotal:       dec(calc.lines[i].lineTotalPaise),
+    }));
+    const totalAmount = dec(calc.totalPaise);
+
     const invoiceNumber = await this.nextInvoiceNumber(clinicId);
-
-    // Calculate line totals and subtotal
-    let subtotal = 0;
-    const lines = dto.items.map((item) => {
-      const lineTotal = item.quantity * item.unitPrice * (1 - (item.discountPercent ?? 0) / 100);
-      subtotal += lineTotal;
-      return {
-        description:     item.description,
-        toothNumber:     item.toothNumber,
-        quantity:        item.quantity,
-        unitPrice:       item.unitPrice,
-        discountPercent: item.discountPercent ?? 0,
-        lineTotal,
-      };
-    });
-
-    const discountPercent = dto.discountPercent ?? 0;
-    const discountAmount  = subtotal * discountPercent / 100;
-    const taxPercent      = dto.taxPercent ?? 18;
-    const taxableAmount   = subtotal - discountAmount;
-    const taxAmount       = taxableAmount * taxPercent / 100;
-    const totalAmount     = taxableAmount + taxAmount;
-    // Split GST: CGST + SGST for intra-state; IGST for inter-state (default intra-state)
-    const cgst = Math.round(taxAmount / 2 * 100) / 100;
-    const sgst = Math.round((taxAmount - cgst) * 100) / 100;
 
     const invoice = await this.prisma.invoice.create({
       data: {
-        clinicId,
-        invoiceNumber,
-        patientId:      dto.patientId,
-        appointmentId:  dto.appointmentId,
-        dentistId:      ownerId,
-        invoiceDate:    new Date(),
-        dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
-        subtotal,
-        discountPercent,
-        discountAmount,
-        taxPercent,
-        taxAmount,
-        cgst,
-        sgst,
-        igst:          0,
-        totalAmount,
-        paidAmount:    0,
-        balanceAmount: totalAmount,
-        notes:         dto.notes,
-        status:        'draft',
-        items: { create: lines },
+        clinicId, invoiceNumber, patientId: dto.patientId, appointmentId: dto.appointmentId, dentistId: ownerId, invoiceDate: new Date(),
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
+        subtotal: dec(calc.subtotalPaise), discountPercent: basisPointsToDecimal(calc.discountBp), discountAmount: dec(calc.discountPaise),
+        taxPercent: basisPointsToDecimal(calc.taxBp), taxAmount: dec(calc.taxPaise), cgst: dec(calc.cgstPaise), sgst: dec(calc.sgstPaise), igst: '0.00',
+        totalAmount, paidAmount: '0.00', balanceAmount: totalAmount, notes: dto.notes, status: 'draft', items: { create: lines },
       },
-      include: {
-        items:   true,
-        patient: { select: { id: true, fullName: true, phone: true } },
-      },
+      include: { items: true, patient: { select: { id: true, fullName: true, phone: true } } },
     });
 
-    // Update patient outstanding balance
-    await this.prisma.patient.update({
-      where: { id: dto.patientId },
-      data:  { outstandingBalance: { increment: totalAmount } },
-    });
+    await this.prisma.patient.update({ where: { id: dto.patientId }, data: { outstandingBalance: { increment: totalAmount } } });
 
     return invoice;
   }
