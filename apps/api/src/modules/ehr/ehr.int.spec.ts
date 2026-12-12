@@ -11,6 +11,7 @@ jest.setTimeout(180_000);
 import { PrismaClient } from '@prisma/client';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { EhrService } from './ehr.service';
+import { SUPPORTED_FDI, PRIMARY_FDI as APP_PRIMARY_FDI } from './fdi';
 import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -76,7 +77,7 @@ d('H2 EHR on real PostgreSQL', () => {
     expect(reads.every((r) => r.status === 'fulfilled')).toBe(true); expect(new Set(reads.map((r: any) => r.value.id)).size).toBe(1);
     expect((await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid`, fresh.patient))[0].c).toBe(32);
     const f2 = await seed('d');
-    const bulks = await Promise.allSettled(Array.from({ length: 6 }, () => svc.bulkUpdateTeeth(f2.id, f2.patient, { fdiNumbers: [18, 11, 11, 25], condition: 'watch' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })));
+    const bulks = await Promise.allSettled(Array.from({ length: 6 }, () => svc.bulkUpdateTeeth(f2.id, f2.patient, { reason: 'Charting update', fdiNumbers: [18, 11, 11, 25], condition: 'watch' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })));
     expect(bulks.every((r) => r.status === 'fulfilled')).toBe(true);                    // no deadlock (ascending lock order), no creation-race 500
     expect((await rows(`select count(*)::int c from dental_charts where patient_id=$1::uuid`, f2.patient))[0].c).toBe(1);
     const t11 = (await rows(`select cardinality(history)::int h, condition from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid and fdi_number=11`, f2.patient))[0];
@@ -85,25 +86,25 @@ d('H2 EHR on real PostgreSQL', () => {
 
   it('4b. bulk is all-or-none on real rows; invalid and oversized lists change nothing; the other clinic is 404', async () => {
     const c = await seed('e'); await svc.getOrCreateChart(c.id, c.patient, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
-    await expect(svc.bulkUpdateTeeth(c.id, c.patient, { fdiNumbers: [11, 12, 19], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(BadRequestException);
-    await expect(svc.bulkUpdateTeeth(c.id, c.patient, { fdiNumbers: [], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(BadRequestException);
-    await expect(svc.bulkUpdateTeeth(B.id, c.patient, { fdiNumbers: [11], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(NotFoundException);
+    await expect(svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [11, 12, 19], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(BadRequestException);
+    await expect(svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(BadRequestException);
+    await expect(svc.bulkUpdateTeeth(B.id, c.patient, { reason: 'Charting update', fdiNumbers: [11], condition: 'decayed' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(NotFoundException);
     expect((await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid and (condition<>'healthy' or cardinality(history)>0)`, c.patient))[0].c).toBe(0);
   });
 
   it('5. affectedSurfaces survive an update that omits them; explicit values replace; [] clears; treatmentNote is a 400; history keeps the previous state', async () => {
     const c = await seed('f');
-    await svc.updateTooth(c.id, c.patient, 16, { condition: 'decayed' as any, affectedSurfaces: ['mesial', 'occlusal'] as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
-    const kept: any = await svc.updateTooth(c.id, c.patient, 16, { condition: 'filled' as any, notes: 'composite' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
+    await svc.updateTooth(c.id, c.patient, 16, { reason: 'Charting update', condition: 'decayed' as any, affectedSurfaces: ['mesial', 'occlusal'] as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
+    const kept: any = await svc.updateTooth(c.id, c.patient, 16, { reason: 'Charting update', condition: 'filled' as any, notes: 'composite' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
     expect(kept.affectedSurfaces).toEqual(['mesial', 'occlusal']); expect(kept.history).toHaveLength(2); expect(kept.history[1]).toMatchObject({ condition: 'decayed', affectedSurfaces: ['mesial', 'occlusal'] });
-    expect(((await svc.updateTooth(c.id, c.patient, 16, { condition: 'filled' as any, affectedSurfaces: [] }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })) as any).affectedSurfaces).toEqual([]);
-    await expect(svc.updateTooth(c.id, c.patient, 16, { condition: 'filled' as any, treatmentNote: 'RCT' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(/treatmentNote is not supported/);
-    const bulk: any[] = await svc.bulkUpdateTeeth(c.id, c.patient, { fdiNumbers: [17], condition: 'watch' as any, affectedSurfaces: ['buccal'] as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }); expect(bulk[0].affectedSurfaces).toEqual(['buccal']);
+    expect(((await svc.updateTooth(c.id, c.patient, 16, { reason: 'Charting update', condition: 'filled' as any, affectedSurfaces: [] }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })) as any).affectedSurfaces).toEqual([]);
+    await expect(svc.updateTooth(c.id, c.patient, 16, { reason: 'Charting update', condition: 'filled' as any, treatmentNote: 'RCT' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })).rejects.toThrow(/treatmentNote is not supported/);
+    const bulk: any[] = await svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [17], condition: 'watch' as any, affectedSurfaces: ['buccal'] as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }); expect(bulk[0].affectedSurfaces).toEqual(['buccal']);
   });
 
   it('5b. concurrent updates of ONE tooth serialise: every previous state is recorded exactly once', async () => {
     const c = await seed('g'); const conds = ['decayed', 'filled', 'crown', 'watch', 'implant', 'bridge'];
-    const res = await Promise.allSettled(conds.map((cond) => svc.updateTooth(c.id, c.patient, 14, { condition: cond as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })));
+    const res = await Promise.allSettled(conds.map((cond) => svc.updateTooth(c.id, c.patient, 14, { reason: 'Charting update', condition: cond as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' })));
     expect(res.every((r) => r.status === 'fulfilled')).toBe(true);
     const t = (await rows(`select history, condition from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid and fdi_number=14`, c.patient))[0];
     expect(t.history).toHaveLength(6);
@@ -144,13 +145,66 @@ d('H2 EHR on real PostgreSQL', () => {
     expect((await rows(`select clinical_notes n from visits where id=$1::uuid`, v.id))[0].n).toBe('edited');
   });
 
+  // CH-1A: teeth.fdi_number accepts exactly the 52 supported FDI numbers (migration 20261208120000_teeth_fdi_supported_set).
+  const PRIMARY_FDI = [51, 52, 53, 54, 55, 61, 62, 63, 64, 65, 71, 72, 73, 74, 75, 81, 82, 83, 84, 85];
+  const actor = { id: 'r2-01d-test-actor', role: 'clinic_admin' };
+
+  it('9. CH-1A: exactly one fdi CHECK on teeth; all 20 primary values accepted; every unsupported value, NULL and a duplicate rejected by PostgreSQL', async () => {
+    const cons = await rows(`select conname, pg_get_constraintdef(oid) def from pg_constraint where conrelid='public.teeth'::regclass and contype='c'`);
+    expect(cons.map((c) => c.conname)).toEqual(['teeth_fdi_number_supported_chk']);
+    const c = await seed('i'); const chart: any = await svc.getOrCreateChart(c.id, c.patient, actor);
+    const raw = (n: string) => prisma.$executeRawUnsafe(`insert into teeth (clinic_id, chart_id, fdi_number) values ($1::uuid, $2::uuid, ${n})`, c.id, chart.id);
+    for (const n of PRIMARY_FDI) await expect(raw(String(n))).resolves.toBe(1);
+    expect((await rows(`select count(*)::int c from teeth where chart_id=$1::uuid`, chart.id))[0].c).toBe(52);        // 32 permanent + 20 primary
+    for (const n of [0, 10, 19, 20, 29, 30, 39, 40, 49, 50, 56, 60, 66, 70, 76, 80, 86, 99, -1]) await expect(raw(String(n))).rejects.toThrow(/teeth_fdi_number_supported_chk|23514/);
+    await expect(raw('32768')).rejects.toThrow(/out of range|22003/);                                                 // SMALLINT overflow
+    await expect(raw('NULL')).rejects.toThrow(/null value|23502/);
+    await expect(raw('11')).rejects.toThrow(/unique|23505/);                                                          // (chart_id, fdi_number)
+    await expect(raw('54')).rejects.toThrow(/unique|23505/);
+    expect((await rows(`select count(*)::int c from teeth where chart_id=$1::uuid`, chart.id))[0].c).toBe(52);        // failures changed nothing
+  });
+
+  it('9b. CH-1A: the database accepts exactly the application\'s SUPPORTED_FDI (probed over -1..100): 32 permanent + 20 primary, nothing else', async () => {
+    const c = await seed('k');                                                                       // a patient with NO chart, so the probe controls every tooth row
+    const [{ id: chartId }] = await rows(`insert into dental_charts (clinic_id, patient_id) values ($1::uuid, $2::uuid) returning id`, c.id, c.patient);
+    const accepted: number[] = [];
+    for (let n = -1; n <= 100; n++) {
+      try { await prisma.$executeRawUnsafe(`insert into teeth (clinic_id, chart_id, fdi_number) values ($1::uuid, $2::uuid, ${n})`, c.id, chartId); accepted.push(n); }
+      catch (e: any) { expect(String(e.message)).toMatch(/teeth_fdi_number_supported_chk|23514/); }  // every refusal is the CHECK, not some other error
+    }
+    expect(accepted).toEqual([...SUPPORTED_FDI].sort((a, b) => a - b));
+    expect(accepted.filter((n) => n < 51)).toHaveLength(32); expect(accepted.filter((n) => n >= 51)).toHaveLength(20);
+    expect(PRIMARY_FDI).toEqual(APP_PRIMARY_FDI);                                                    // the literal list used by test 9 is the application's list
+    expect((await rows(`select count(*)::int c from teeth where chart_id=$1::uuid`, chartId))[0].c).toBe(52);
+  });
+
+  it('10. CH-1A: primary teeth are created by the real service transaction (single and mixed bulk); repeats are safe; invalid numbers change nothing', async () => {
+    const c = await seed('j');
+    const t54: any = await svc.updateTooth(c.id, c.patient, 54, { reason: 'Charting update', condition: 'decayed' as any }, actor);
+    expect(t54).toMatchObject({ fdiNumber: 54, condition: 'decayed' });
+    const bulk: any[] = await svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [11, 54, 85, 85], condition: 'watch' as any }, actor);
+    expect(bulk.map((t) => t.fdiNumber).sort()).toEqual([11, 54, 85]);                                                // duplicates counted once
+    await svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [11, 54, 85], condition: 'filled' as any }, actor);       // repeat: no duplicate row, no 500
+    const r = await rows(`select fdi_number::int f, cardinality(history)::int h from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid and fdi_number in (11,54,85) order by 1`, c.patient);
+    expect(r.map((x) => x.f)).toEqual([11, 54, 85]); expect(r.find((x) => x.f === 54).h).toBe(3); expect(r.find((x) => x.f === 85).h).toBe(2);   // 54: single + 2 bulks; 85: 2 bulks (duplicate in one request counted once)
+    expect((await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid`, c.patient))[0].c).toBe(34);   // 32 permanent + 54 + 85
+    const concurrent = await Promise.allSettled(Array.from({ length: 6 }, () => svc.updateTooth(c.id, c.patient, 71, { reason: 'Charting update', condition: 'decayed' as any }, actor)));
+    expect(concurrent.every((x) => x.status === 'fulfilled')).toBe(true);                                             // creation race resolved by skipDuplicates, no 500
+    expect((await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid and fdi_number=71`, c.patient))[0].c).toBe(1);
+    const before = (await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid`, c.patient))[0].c;
+    for (const bad of [19, 56, 86, 0]) await expect(svc.updateTooth(c.id, c.patient, bad, { reason: 'Charting update', condition: 'decayed' as any }, actor)).rejects.toThrow(BadRequestException);
+    await expect(svc.bulkUpdateTeeth(c.id, c.patient, { reason: 'Charting update', fdiNumbers: [11, 55, 56], condition: 'decayed' as any }, actor)).rejects.toThrow(BadRequestException);
+    expect((await rows(`select count(*)::int c from teeth t join dental_charts ch on ch.id=t.chart_id where ch.patient_id=$1::uuid`, c.patient))[0].c).toBe(before);
+    await expect(svc.updateTooth(B.id, c.patient, 54, { reason: 'Charting update', condition: 'decayed' as any }, actor)).rejects.toThrow(NotFoundException);       // other clinic: 404, nothing created
+  });
+
   it('tenant isolation: nothing of clinic B changed through any clinic-A call (fingerprint of B\'s EHR rows)', async () => {
     const fp = async () => (await rows(`select md5(coalesce((select string_agg(t::text, '|' order by id) from visits t where clinic_id=$1::uuid),'') || coalesce((select string_agg(t::text, '|' order by id) from diagnoses t where clinic_id=$1::uuid),'') || coalesce((select string_agg(t::text, '|' order by id) from teeth t where clinic_id=$1::uuid),'') || coalesce((select string_agg(last_visit_date::text, '|' order by id) from patients where clinic_id=$1::uuid),'')) h`, B.id))[0].h;
-    const vB: any = await svc.createVisit(B.id, B.patient, visit(B, { dentistId: B.dentist }), { id: 'r2-01d-test-actor', role: 'clinic_admin' }); await svc.updateTooth(B.id, B.patient, 11, { condition: 'filled' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
+    const vB: any = await svc.createVisit(B.id, B.patient, visit(B, { dentistId: B.dentist }), { id: 'r2-01d-test-actor', role: 'clinic_admin' }); await svc.updateTooth(B.id, B.patient, 11, { reason: 'Charting update', condition: 'filled' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' });
     const before = await fp(); const vA: any = await svc.createVisit(A.id, A.patient, visit(A), { id: 'r2-01d-test-actor', role: 'clinic_admin' });
     const attempts: Array<() => Promise<unknown>> = [
       () => svc.getVisit(A.id, B.patient, vB.id, { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.updateVisit(A.id, B.patient, vB.id, { clinicalNotes: 'X' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.addDiagnosis(A.id, vB.id, B.patient, { description: 'X' }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }),
-      () => svc.updateTooth(A.id, B.patient, 11, { condition: 'missing' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.bulkUpdateTeeth(A.id, B.patient, { fdiNumbers: [11, 12], condition: 'missing' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }),
+      () => svc.updateTooth(A.id, B.patient, 11, { reason: 'Charting update', condition: 'missing' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.bulkUpdateTeeth(A.id, B.patient, { reason: 'Charting update', fdiNumbers: [11, 12], condition: 'missing' as any }, { id: 'r2-01d-test-actor', role: 'clinic_admin' }),
       () => svc.createVisit(A.id, B.patient, visit(A), { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.getPatientTimeline(A.id, B.patient, 1, 10, { id: 'r2-01d-test-actor', role: 'clinic_admin' }), () => svc.getOrCreateChart(A.id, B.patient, { id: 'r2-01d-test-actor', role: 'clinic_admin' }),
       () => svc.createVisit(A.id, A.patient, visit(A, { dentistId: B.dentist }), { id: 'r2-01d-test-actor', role: 'clinic_admin' }),
     ];

@@ -10,6 +10,7 @@ import { VisitDialog } from '@/components/ehr/visit-dialog';
 import { DiagnosisDialog } from '@/components/ehr/diagnosis-dialog';
 import { VisitPicker } from '@/components/ehr/visit-picker';
 import { ToothModal } from '@/components/dental-chart/ToothModal';
+import { DentalChart } from '@/components/dental-chart/DentalChart';
 import {
   ALL_FDI, buildDiagnosis, buildVisitCreate, buildVisitUpdate, canViewClinical, canWriteClinical, emptyDiagnosisForm, emptyVisitForm, linkedVisitId,
   submitDiagnosis, submitTooth, submitVisit, validateDiagnosis, validateTooth, validateVisit, visitOptions, LIMITS,
@@ -159,6 +160,41 @@ describe('tooth modal: validation and a visible save error', () => {
   });
 });
 
+describe('CH-1A: tooth amendments need a reason; primary teeth are chartable', () => {
+  const tooth = { id: 't16', fdiNumber: 16, condition: 'decayed', affectedSurfaces: [], notes: null, history: [] } as any;
+  it('the modal has a required reason field', () => {
+    const m = html(<ToothModal tooth={tooth} onClose={noop} onSave={async () => undefined} />, newClient());
+    expect(m).toContain('Reason for change'); expect(m).toContain('id="tooth-reason-16"'); expect(m).toContain('required=""');
+    expect(m).toContain(`maxLength="${LIMITS.amendmentReasonMax}"`);
+  });
+  it.each([[undefined], [''], ['   '], ['ab']])('validateTooth rejects reason %p', (reason) => { expect(validateTooth({ reason }).reason).toMatch(/reason/i); });
+  it('validateTooth accepts 3 to 500 characters and rejects 501', () => {
+    expect(validateTooth({ reason: 'abc' }).reason).toBeUndefined(); expect(validateTooth({ reason: 'x'.repeat(500) }).reason).toBeUndefined();
+    expect(validateTooth({ reason: 'x'.repeat(501) }).reason).toMatch(/under 500/);
+  });
+  it('submitTooth sends nothing without a reason, and trims the reason it does send', async () => {
+    const updateTooth = jest.fn(async () => ({ ok: 1 }));
+    const bad = await submitTooth('p1', 16, { condition: 'filled', affectedSurfaces: [], reason: '  ' }, { updateTooth });
+    expect(bad.ok).toBe(false); expect(updateTooth).not.toHaveBeenCalled();
+    const good = await submitTooth('p1', 16, { condition: 'filled', affectedSurfaces: [], reason: '  Restored  ' }, { updateTooth });
+    expect(good.ok).toBe(true); expect(updateTooth).toHaveBeenCalledWith('p1', 16, expect.objectContaining({ reason: 'Restored' }));
+  });
+  const permanent = [18,17,16,15,14,13,12,11,21,22,23,24,25,26,27,28,31,32,33,34,35,36,37,38,48,47,46,45,44,43,42,41]
+    .map((n) => ({ id: `t${n}`, fdiNumber: n, condition: 'healthy', affectedSurfaces: [], notes: null, history: [] }));
+  const chartOf = (extra: any[] = []) => ({ id: 'c1', patientId: 'p1', teeth: [...permanent, ...extra] }) as any;
+  it('a permanent-only chart offers primary teeth on request and shows no primary rows by default', () => {
+    const m = html(<DentalChart patientId="p1" chart={chartOf()} onChartUpdated={noop} />, newClient());
+    expect(m).toContain('Show primary teeth'); expect(m).not.toContain('aria-label="Primary teeth"');
+  });
+  it('read-only charts do not offer the primary toggle', () => {
+    expect(html(<DentalChart patientId="p1" chart={chartOf()} onChartUpdated={noop} readOnly />, newClient())).not.toContain('Show primary teeth');
+  });
+  it('a chart with a charted primary tooth shows the primary rows, with empty slots for the uncharted ones', () => {
+    const m = html(<DentalChart patientId="p1" chart={chartOf([{ id: 't55', fdiNumber: 55, condition: 'decayed', affectedSurfaces: [], notes: null, history: [] }])} onChartUpdated={noop} />, newClient());
+    expect(m).toContain('aria-label="Primary teeth"'); expect(m).toContain('aria-label="Chart primary tooth 51"'); expect(m).not.toContain('Show primary teeth');
+  });
+});
+
 describe('prescription visit picker', () => {
   const picker = (value: string, mutate?: (qc: ReturnType<typeof newClient>) => void) => render(<VisitPicker patientId="p1" value={value} onChange={noop} />, mutate);
   it('loading: skeleton', () => expect(picker('')).toContain('aria-busy="true"'));
@@ -272,11 +308,11 @@ describe('lib/ehr: submit helpers (successful saves, validation failures, API fa
     const down = api(); down.addDiagnosis.mockRejectedValueOnce(unavailable503()); expect(await submitDiagnosis('p1', 'v1', f, down)).toMatchObject({ ok: false });
   });
   it('tooth: success, notes over the limit sends nothing, API failure is a message', async () => {
-    const a = api(); expect((await submitTooth('p1', 16, { condition: 'filled', affectedSurfaces: ['mesial'], notes: 'ok' }, a)).ok).toBe(true); expect(a.updateTooth).toHaveBeenCalledTimes(1);
-    const b = api(); expect(await submitTooth('p1', 16, { condition: 'filled', affectedSurfaces: [], notes: 'x'.repeat(1001) }, b)).toMatchObject({ ok: false, errors: { notes: expect.any(String) } }); expect(b.updateTooth).not.toHaveBeenCalled();
-    const c = api(); c.updateTooth.mockRejectedValueOnce(httpError(403, { message: 'Forbidden resource' })); expect(await submitTooth('p1', 16, { condition: 'filled', affectedSurfaces: [] }, c)).toMatchObject({ ok: false });
+    const a = api(); expect((await submitTooth('p1', 16, { reason: 'Charting update', condition: 'filled', affectedSurfaces: ['mesial'], notes: 'ok' }, a)).ok).toBe(true); expect(a.updateTooth).toHaveBeenCalledTimes(1);
+    const b = api(); expect(await submitTooth('p1', 16, { reason: 'Charting update', condition: 'filled', affectedSurfaces: [], notes: 'x'.repeat(1001) }, b)).toMatchObject({ ok: false, errors: { notes: expect.any(String) } }); expect(b.updateTooth).not.toHaveBeenCalled();
+    const c = api(); c.updateTooth.mockRejectedValueOnce(httpError(403, { message: 'Forbidden resource' })); expect(await submitTooth('p1', 16, { reason: 'Charting update', condition: 'filled', affectedSurfaces: [] }, c)).toMatchObject({ ok: false });
   });
-  it('validateTooth boundary: exactly 1000 characters is allowed', () => { expect(validateTooth({ notes: 'x'.repeat(1000) })).toEqual({}); expect(validateTooth({})).toEqual({}); });
+  it('validateTooth boundary: exactly 1000 characters is allowed', () => { expect(validateTooth({ notes: 'x'.repeat(1000), reason: 'Charting update' })).toEqual({}); expect(validateTooth({ notes: 'x'.repeat(1001), reason: 'Charting update' }).notes).toBeDefined(); });
 });
 
 describe('lib/ehr: visit options for the prescription builder', () => {

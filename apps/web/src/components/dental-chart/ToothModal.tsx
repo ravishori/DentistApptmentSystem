@@ -7,7 +7,7 @@ import { LIMITS, validateTooth } from '@/lib/ehr';
 interface Props {
   tooth: Tooth | null;
   onClose: () => void;
-  onSave: (fdi: number, data: { condition: ToothCondition; affectedSurfaces: ToothSurface[]; notes?: string }) => Promise<void>;
+  onSave: (fdi: number, data: { condition: ToothCondition; affectedSurfaces: ToothSurface[]; notes?: string; reason: string }) => Promise<void>;
 }
 
 const ALL_CONDITIONS: ToothCondition[] = [
@@ -21,6 +21,7 @@ export function ToothModal({ tooth, onClose, onSave }: Props) {
   const [condition, setCondition]   = useState<ToothCondition>('healthy');
   const [surfaces, setSurfaces]     = useState<ToothSurface[]>([]);
   const [notes, setNotes]           = useState('');
+  const [reason, setReason]         = useState('');
   const [saving, setSaving]         = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = React.useRef(false);
@@ -30,6 +31,7 @@ export function ToothModal({ tooth, onClose, onSave }: Props) {
       setCondition(tooth.condition);
       setSurfaces(tooth.affectedSurfaces ?? []);
       setNotes(tooth.notes ?? '');
+      setReason('');
       setError(null);
     }
   }, [tooth]);
@@ -39,15 +41,15 @@ export function ToothModal({ tooth, onClose, onSave }: Props) {
   const toggleSurface = (s: ToothSurface) =>
     setSurfaces(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
 
-  const noteErrors = validateTooth({ notes });
+  const noteErrors = validateTooth({ notes, reason });
 
   const handleSave = async () => {
     if (inFlight.current) return;                                  // double-click protection
     setError(null);
-    if (noteErrors.notes) { setError(noteErrors.notes); return; }
+    if (noteErrors.notes || noteErrors.reason) { setError((noteErrors.notes ?? noteErrors.reason) as string); return; }
     inFlight.current = true; setSaving(true);
     try {
-      await onSave(tooth.fdiNumber, { condition, affectedSurfaces: surfaces, notes: notes || undefined });
+      await onSave(tooth.fdiNumber, { condition, affectedSurfaces: surfaces, notes: notes || undefined, reason: reason.trim() });
       onClose();
     } catch (e) {
       setError(describeApiError(e, 'Could not save the tooth'));     // stays open with the form intact
@@ -131,6 +133,24 @@ export function ToothModal({ tooth, onClose, onSave }: Props) {
               rows={2}
               maxLength={LIMITS.toothNotes}
               placeholder="Optional notes…"
+              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          {/* Reason (CH-1A: every amendment states why) */}
+          <div>
+            <label htmlFor={`tooth-reason-${tooth.fdiNumber}`} className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1 block">
+              Reason for change <span className="text-red-600">*</span>
+            </label>
+            <textarea
+              id={`tooth-reason-${tooth.fdiNumber}`}
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+              rows={2}
+              maxLength={LIMITS.amendmentReasonMax}
+              required
+              aria-required="true"
+              placeholder="Why is this tooth record being changed?"
               className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>

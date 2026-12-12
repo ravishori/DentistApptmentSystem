@@ -121,19 +121,36 @@ describe('3. timeline pagination', () => {
 });
 
 describe('4/5. tooth and bulk DTOs', () => {
-  const T = (fdi: number, b: unknown) => call('PATCH', `${E}/chart/tooth/${fdi}`, 'dentist', b);
-  const B = (b: unknown) => call('PATCH', `${E}/chart/bulk`, 'dentist', b);
+  const R = { reason: 'Charting update' };   // CH-1A: every amendment carries a reason; bodies below add it so each case still tests its own rule
+  const T = (fdi: number, b: unknown) => call('PATCH', `${E}/chart/tooth/${fdi}`, 'dentist', { ...R, ...(b as object) });
+  const B = (b: unknown) => call('PATCH', `${E}/chart/bulk`, 'dentist', { ...R, ...(b as object) });
   it('omitted affectedSurfaces stays undefined all the way to the service (so it is preserved, not cleared)', async () => {
     expect(await T(16, { condition: 'filled', notes: 'n' })).toBe(200); expect(lastArgs(ehr.updateTooth)[3].affectedSurfaces).toBeUndefined();
     expect(await T(16, { condition: 'filled', affectedSurfaces: [] })).toBe(200); expect(lastArgs(ehr.updateTooth)[3].affectedSurfaces).toEqual([]);
   });
   it('treatmentNote is rejected with a clear 400 (not silently dropped); nothing reaches the service', async () => {
-    const r = await callFull('PATCH', `${E}/chart/tooth/16`, 'dentist', { condition: 'filled', treatmentNote: 'RCT' });
+    const r = await callFull('PATCH', `${E}/chart/tooth/16`, 'dentist', { ...R, condition: 'filled', treatmentNote: 'RCT' });
     expect(r.status).toBe(400); expect(r.text).toMatch(/treatmentNote is not supported/); expect(ehr.updateTooth).not.toHaveBeenCalled();
   });
   it.each([['unknown condition', { condition: 'rotten' }], ['unknown surface', { condition: 'filled', affectedSurfaces: ['top'] }], ['duplicate surfaces', { condition: 'filled', affectedSurfaces: ['mesial', 'mesial'] }],
     ['notes over 1000', { condition: 'filled', notes: 'x'.repeat(1001) }], ['missing condition', {}]])('tooth: %s -> 400', async (_n, b) => { expect(await T(16, b)).toBe(400); expect(ehr.updateTooth).not.toHaveBeenCalled(); });
-  it('tooth: a non-integer FDI in the path is 400', async () => { expect(await call('PATCH', `${E}/chart/tooth/abc`, 'dentist', { condition: 'filled' })).toBe(400); });
+  // CH-1A: amendment reason is mandatory and validated before the service is reached
+  it.each([['missing', undefined], ['empty', ''], ['whitespace only', '    '], ['2 characters', 'ab'], ['over 500', 'x'.repeat(501)], ['a number', 12345], ['an array', ['a reason']], ['an object', { r: 'a reason' }], ['null', null]])(
+    'tooth and bulk: reason %s -> 400, service not called', async (_n, reason) => {
+      const body = (b: object) => ({ ...b, ...(reason === undefined ? {} : { reason }) });
+      expect(await call('PATCH', `${E}/chart/tooth/16`, 'dentist', body({ condition: 'filled' }))).toBe(400);
+      expect(await call('PATCH', `${E}/chart/bulk`, 'dentist', body({ fdiNumbers: [16], condition: 'filled' }))).toBe(400);
+      expect(ehr.updateTooth).not.toHaveBeenCalled(); expect(ehr.bulkUpdateTeeth).not.toHaveBeenCalled();
+    });
+  it('tooth and bulk: a valid reason is trimmed and reaches the service; 3 and 500 characters are the boundaries', async () => {
+    expect(await call('PATCH', `${E}/chart/tooth/16`, 'dentist', { condition: 'filled', reason: '  Restored after caries  ' })).toBe(200);
+    expect(lastArgs(ehr.updateTooth)[3].reason).toBe('Restored after caries');
+    expect(await call('PATCH', `${E}/chart/tooth/16`, 'dentist', { condition: 'filled', reason: 'abc' })).toBe(200);
+    expect(await call('PATCH', `${E}/chart/tooth/16`, 'dentist', { condition: 'filled', reason: 'x'.repeat(500) })).toBe(200);
+    expect(await call('PATCH', `${E}/chart/bulk`, 'dentist', { fdiNumbers: [16, 51], condition: 'watch', reason: 'Review at recall' })).toBe(200);
+    expect(lastArgs(ehr.bulkUpdateTeeth)[2].reason).toBe('Review at recall');
+  });
+  it('tooth: a non-integer FDI in the path is 400', async () => { expect(await call('PATCH', `${E}/chart/tooth/abc`, 'dentist', { ...R, condition: 'filled' })).toBe(400); });
   it('bulk: a valid list reaches the service; surfaces are accepted and passed', async () => {
     expect(await B({ fdiNumbers: [11, 12], condition: 'watch', affectedSurfaces: ['buccal'] })).toBe(200); expect(lastArgs(ehr.bulkUpdateTeeth)[2]).toMatchObject({ fdiNumbers: [11, 12], affectedSurfaces: ['buccal'] });
   });

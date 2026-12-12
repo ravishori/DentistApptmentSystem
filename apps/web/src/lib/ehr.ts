@@ -13,7 +13,7 @@ export const ALL_FDI: readonly number[] = [
   31, 32, 33, 34, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48,
 ];
 export const SEVERITIES = ['mild', 'moderate', 'severe'] as const;
-export const LIMITS = { chiefComplaint: 1000, clinicalNotes: 10_000, description: 500, icdCode: 20, toothNotes: 1000 } as const;
+export const LIMITS = { chiefComplaint: 1000, clinicalNotes: 10_000, description: 500, icdCode: 20, toothNotes: 1000, amendmentReasonMin: 3, amendmentReasonMax: 500 } as const;
 const ICD = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -91,8 +91,13 @@ export function buildDiagnosis(f: DiagnosisForm) {
 }
 
 // ── Tooth ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function validateTooth(f: { notes?: string }): Errors<'notes'> {
-  return (f.notes ?? '').length > LIMITS.toothNotes ? { notes: `Keep the notes under ${LIMITS.toothNotes} characters.` } : {};
+export function validateTooth(f: { notes?: string; reason?: string }): Errors<'notes' | 'reason'> {
+  const errors: Errors<'notes' | 'reason'> = {};
+  if ((f.notes ?? '').length > LIMITS.toothNotes) errors.notes = `Keep the notes under ${LIMITS.toothNotes} characters.`;
+  const r = (f.reason ?? '').trim();
+  if (r.length < LIMITS.amendmentReasonMin) errors.reason = `Enter the reason for this change (at least ${LIMITS.amendmentReasonMin} characters).`;
+  else if (r.length > LIMITS.amendmentReasonMax) errors.reason = `Keep the reason under ${LIMITS.amendmentReasonMax} characters.`;
+  return errors;
 }
 
 // ── Submit helpers (validation first; a failed validation sends NOTHING; a failed request is a message, never a success) ──
@@ -127,12 +132,12 @@ export async function submitDiagnosis(
 }
 
 export async function submitTooth<T>(
-  patientId: string, fdi: number, data: { condition: string; affectedSurfaces: string[]; notes?: string },
+  patientId: string, fdi: number, data: { condition: string; affectedSurfaces: string[]; notes?: string; reason: string },
   api: { updateTooth: (p: string, f: number, d: any) => Promise<T> },
 ): Promise<Result<T>> {
   const errors = validateTooth(data);
   if (hasErrors(errors)) return { ok: false, message: 'Please correct the highlighted fields.', errors: errors as Record<string, string> };
-  try { return { ok: true, value: await api.updateTooth(patientId, fdi, data) }; }
+  try { return { ok: true, value: await api.updateTooth(patientId, fdi, { ...data, reason: data.reason.trim() }) }; }
   catch (e) { return { ok: false, message: describeApiError(e, 'Could not save the tooth') }; }
 }
 
