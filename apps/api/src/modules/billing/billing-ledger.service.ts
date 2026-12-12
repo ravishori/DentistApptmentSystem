@@ -14,7 +14,7 @@
  * Replaces the database trigger sync_invoice_paid(), which cannot work (enum/text mismatch) and is removed by the
  * dated migration once every writer goes through this service.
  */
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MAX_AMOUNT_PAISE, MoneyError, paiseToDecimal, toPaise, toPaiseStrict } from '../../common/money';
@@ -59,6 +59,8 @@ export interface PaymentInput {
   razorpayPaymentId?: string;
   razorpaySignature?: string;
   transactionRef?: string;
+  /** Request-level Idempotency-Key (manual payments). Same key + same invoice/amount/method = replay; anything else with that key = 409. */
+  idempotencyKey?: string;
   notes?:     string;
   paidAt?:    Date;
   recordedById?: string;
@@ -111,6 +113,28 @@ export class BillingLedgerService {
           if (existing) return { outcome: 'duplicate', payment: existing } as const;
         }
 
+        // WP-BILL-2D: request-level idempotency key (works for cash too). Runs under the invoice lock, so concurrent replays on one invoice are serialised.
+        // A key already used on another invoice is not serialised by this lock; the partial unique index (clinic_id, idempotency_key) is the backstop (P2002 -> 409).
+        if (input.source === 'manual' && input.idempotencyKey) {
+          const prior = await tx.payment.findFirst({ where: { clinicId: input.clinicId, idempotencyKey: input.idempotencyKey } });
+          if (prior) {
+            if (prior.invoiceId === input.invoiceId && prior.method === (input.method as any) && prior.amount.toFixed(2) === amountDec) {
+              return { outcome: 'duplicate', payment: prior } as const;
+            }
+            throw new ConflictException('Idempotency-Key was already used for a different payment');
+          }
+        }
+
+        // WP-BILL-2C: a manual payment that carries a transaction reference (UPI id, cheque number, card slip) is idempotent per invoice + method + reference:
+        // a retried or double-submitted request finds the first row (after the same invoice lock) and is not recorded again. Payments WITHOUT a reference
+        // (e.g. cash) cannot be told apart from two genuine equal payments; those are only deduplicated through an Idempotency-Key (WP-BILL-2D).
+        if (input.source === 'manual' && input.transactionRef?.trim()) {
+          const same = await tx.payment.findFirst({
+            where: { clinicId: input.clinicId, invoiceId: input.invoiceId, method: input.method as any, transactionRef: input.transactionRef.trim(), status: 'success' },
+          });
+          if (same) return { outcome: 'duplicate', payment: same } as const;
+        }
+
         const paidP    = paise(invoice.paidAmount);
         const totalP   = paise(invoice.totalAmount);
         const balanceP = paise(invoice.balanceAmount);
@@ -118,7 +142,7 @@ export class BillingLedgerService {
           clinicId: input.clinicId, invoiceId: input.invoiceId, patientId: invoice.patientId,
           amount: amountDec, method: input.method as any, status: 'success' as const,
           razorpayOrderId: input.razorpayOrderId, razorpayPaymentId: input.razorpayPaymentId, razorpaySignature: input.razorpaySignature,
-          transactionRef: input.transactionRef, notes: input.notes, recordedById: input.recordedById,
+          transactionRef: input.transactionRef?.trim() || input.transactionRef, idempotencyKey: input.source === 'manual' ? input.idempotencyKey : undefined, notes: input.notes, recordedById: input.recordedById,
           paidAt: input.paidAt ?? new Date(),
         };
 

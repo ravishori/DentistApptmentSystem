@@ -1,7 +1,7 @@
 import { Throttle } from '@nestjs/throttler';
 import {
   Controller, Get, Post, Patch, Param, Body, Query,
-  ParseUUIDPipe, HttpCode, HttpStatus, Res, Req, UseGuards,
+  ParseUUIDPipe, HttpCode, HttpStatus, Res, Req, UseGuards, Headers, BadRequestException,
 } from '@nestjs/common';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
@@ -166,8 +166,12 @@ export class BillingController {
     @UserId() userId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RecordManualPaymentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.billingService.recordManualPayment(clinicId, id, dto, userId);
+    if (idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+      throw new BadRequestException('Idempotency-Key must be 8-128 characters of A-Z a-z 0-9 . _ : -');
+    }
+    return this.billingService.recordManualPayment(clinicId, id, dto, userId, idempotencyKey);
   }
 
   // ── Invoice lifecycle ─────────────────────────────────────────────────────

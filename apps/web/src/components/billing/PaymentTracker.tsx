@@ -1,5 +1,5 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { billingApi } from '@/lib/api';
 
 // Insurance is intentionally excluded from manual-payment choices. Insurance
@@ -38,6 +38,8 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
   const [notes,      setNotes]      = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error,      setError]      = useState('');
+  // One key per submission attempt: a retry or double click re-sends the SAME key (the server records the payment once); a new payment gets a new key.
+  const idemKey = useRef<string>(crypto.randomUUID());
 
   const balance     = Number(invoice.balanceAmount ?? (Number(invoice.totalAmount) - Number(invoice.paidAmount)));
   const paidAmount  = Number(invoice.paidAmount ?? 0);
@@ -58,7 +60,8 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
         transactionRef: txRef || undefined,
         paidAt:         paidAt || undefined,
         notes:          notes || undefined,
-      });
+      }, idemKey.current);
+      idemKey.current = crypto.randomUUID();
       setShowModal(false);
       setAmount(''); setTxRef(''); setPaidAt(''); setNotes('');
       onUpdated?.({ ...invoice, paidAmount: paidAmount + amt, balanceAmount: balance - amt });

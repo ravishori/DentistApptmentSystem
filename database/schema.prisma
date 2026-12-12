@@ -863,6 +863,7 @@ model Payment {
   razorpayPaymentId String?       @unique @map("razorpay_payment_id")
   razorpaySignature String?       @map("razorpay_signature")
   transactionRef    String?       @map("transaction_ref")
+  idempotencyKey    String?       @map("idempotency_key")
   gatewayResponse   Json?         @map("gateway_response")
   notes             String?
   paidAt            DateTime?     @map("paid_at") @db.Timestamptz(6)
@@ -1536,4 +1537,14 @@ model StaffInvitation {
   @@index([clinicId, userId])
   @@index([expiresAt])
   @@map("staff_invitations")
+}
+
+/// WP-BILL-2B: last invoice sequence number issued per clinic and calendar year (allocated with an atomic upsert in the invoice transaction).
+model InvoiceCounter {
+  clinicId   String @map("clinic_id") @db.Uuid
+  year       Int    @db.SmallInt
+  lastNumber Int    @default(0) @map("last_number")
+
+  @@id([clinicId, year])
+  @@map("invoice_counters")
 }

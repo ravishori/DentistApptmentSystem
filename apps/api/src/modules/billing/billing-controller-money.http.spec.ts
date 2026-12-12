@@ -95,6 +95,16 @@ describe('POST /api/v1/billing/invoices/:id/payments (real BillingController)', 
     expect([clinic, id, user]).toEqual(['clinic-1', INV_ID, 'user-1']);
     expect(dto.amount).toBe(Number(a));
   });
+  it('Idempotency-Key header: a well-formed key reaches the service; a malformed key is a 400 and the service is not called', async () => {
+    const send = (key: string) => fetch(`${base}/api/v1/billing/invoices/${INV_ID}/payments`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: '{"amount":10,"method":"cash"}' });
+    (billing.recordManualPayment as jest.Mock).mockClear();
+    expect((await send('short')).status).toBe(400);
+    expect((await send('bad key with spaces!!')).status).toBe(400);
+    expect((await send('x'.repeat(129))).status).toBe(400);
+    expect(billing.recordManualPayment).not.toHaveBeenCalled();
+    expect((await send('1b4e28ba-2fa1-11d2-883f-0016d3cca427')).status).toBe(200);
+    expect((billing.recordManualPayment as jest.Mock).mock.calls[0][4]).toBe('1b4e28ba-2fa1-11d2-883f-0016d3cca427');
+  });
   it('a non-UUID invoice id is a 400, not a 500', async () => {
     const r = await post('/invoices/not-a-uuid/payments', '{"amount":10,"method":"cash"}');
     expect(r.status).toBe(400);

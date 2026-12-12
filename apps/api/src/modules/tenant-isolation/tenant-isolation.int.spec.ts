@@ -160,9 +160,9 @@ d('B1 cross-tenant isolation on PostgreSQL (HTTP, real services)', () => {
   async function seed(c: Clinic) {
     const must = (what: string, r: { status: number; data: any }, ok = [200, 201]) => { if (!ok.includes(r.status)) throw new Error(`seed ${c.mark} ${what}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 200)}`); return r.data; };
     const item = (n: string) => ({ description: `${n} ${c.mark}`, quantity: 1, unitPrice: 1000 });
-    c.ids.inv1 = must('invoice1', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Scaling')] })).id;
-    c.ids.inv2 = must('invoice2', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Filling')] })).id;
-    c.ids.inv3 = must('invoice3', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Crown')] })).id;
+    c.ids.inv1 = must('invoice1', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Scaling')], taxPercent: 18 })).id;
+    c.ids.inv2 = must('invoice2', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Filling')], taxPercent: 18 })).id;
+    c.ids.inv3 = must('invoice3', await call(c, 'admin', 'POST', '/billing/invoices', { patientId: c.patient, items: [item('Crown')], taxPercent: 18 })).id;
     // invoices are created as drafts and there is no route to "send" one; payments need a sent invoice, so the status is set directly (test setup only)
     await prisma.invoice.updateMany({ where: { clinicId: c.id, id: { in: [c.ids.inv1, c.ids.inv2, c.ids.inv3] } }, data: { status: 'sent' } });
     must('payment', await call(c, 'admin', 'POST', `/billing/invoices/${c.ids.inv1}/payments`, { amount: 100, method: 'cash' }));
@@ -195,7 +195,7 @@ d('B1 cross-tenant isolation on PostgreSQL (HTTP, real services)', () => {
     { name: 'GET invoices (list)', list: 'own', role: 'admin', method: 'GET', path: () => '/billing/invoices', ok: [200] },
     { name: 'GET invoices?patientId=<foreign patient>', list: 'empty', role: 'admin', method: 'GET', path: (T) => `/billing/invoices?patientId=${T.patient}`, ok: [200] },
     { name: 'GET invoices/:id', role: 'admin', method: 'GET', path: (T) => `/billing/invoices/${T.ids.inv1}`, ok: [200] },
-    { name: 'POST invoices for a foreign patient', role: 'admin', method: 'POST', path: () => '/billing/invoices', body: (T) => ({ patientId: T.patient, items: [item(T)] }), ok: [201] },
+    { name: 'POST invoices for a foreign patient', role: 'admin', method: 'POST', path: () => '/billing/invoices', body: (T) => ({ patientId: T.patient, items: [item(T)], taxPercent: 18 }), ok: [201] },
     { name: 'POST invoices/:id/payments (manual payment)', role: 'admin', method: 'POST', path: (T) => `/billing/invoices/${T.ids.inv1}/payments`, body: () => ({ amount: 5, method: 'cash' }), ok: [200] },
     { name: 'POST invoices/:id/order (gateway client stubbed)', role: 'admin', method: 'POST', path: (T) => `/billing/invoices/${T.ids.inv1}/order`, ok: [200, 201] },
     { name: 'PATCH invoices/:id/cancel', role: 'admin', method: 'PATCH', path: (T) => `/billing/invoices/${T.ids.inv2}/cancel`, ok: [200] },
@@ -323,8 +323,8 @@ d('B1 cross-tenant isolation on PostgreSQL (HTTP, real services)', () => {
   describe('a clinicId in the request body cannot move a record into another clinic', () => {
     const cases: Array<[string, Role, string, (c: Clinic) => string, (c: Clinic) => any, string, (c: Clinic) => any]> = [
       ['POST chairs', 'admin', '/clinic-management/chairs', () => '/clinic-management/chairs', () => ({ name: `Own chair ${tag}`, chairNumber: 9, clinicId: B.id }), 'chairs', () => `name = 'Own chair ${tag}'`],
-      ['POST packages', 'admin', '/billing/packages', () => '/billing/packages', () => ({ name: `Own pkg ${tag}`, totalVisits: 1, totalPrice: 1, items: [{ description: 'i', quantity: 1, unitPrice: 1 }], clinicId: B.id }), 'treatment_packages', () => `name = 'Own pkg ${tag}'`],
-      ['POST invoices', 'admin', '/billing/invoices', () => '/billing/invoices', () => ({ patientId: A.patient, items: [{ description: `Own inv ${tag}`, quantity: 1, unitPrice: 1 }], clinicId: B.id }), 'invoices', () => `notes is null and patient_id = '${A.patient}' and created_at > now() - interval '1 minute'`],
+      ['POST packages', 'admin', '/billing/packages', () => '/billing/packages', () => ({ name: `Own pkg ${tag}`, totalVisits: 1, totalPrice: 1, items: [{ description: 'i', quantity: 1, unitPrice: 1 }], taxPercent: 18, clinicId: B.id }), 'treatment_packages', () => `name = 'Own pkg ${tag}'`],
+      ['POST invoices', 'admin', '/billing/invoices', () => '/billing/invoices', () => ({ patientId: A.patient, items: [{ description: `Own inv ${tag}`, quantity: 1, unitPrice: 1 }], taxPercent: 18, clinicId: B.id }), 'invoices', () => `notes is null and patient_id = '${A.patient}' and created_at > now() - interval '1 minute'`],
       ['POST prescription-templates', 'dentist', '/prescription-templates', () => '/prescription-templates', () => ({ name: `Own tpl ${tag}`, items: [{ medicineName: 'm', dosage: '1', frequency: 'bd', duration: '1d' }], clinicId: B.id }), 'prescription_templates', () => `name = 'Own tpl ${tag}'`],
     ];
     it.each(cases.map((c) => [c[0], c] as const))('%s lands in the caller\'s clinic', async (_n, [, role, , path, body, table, where]) => {

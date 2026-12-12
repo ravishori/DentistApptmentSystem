@@ -139,8 +139,8 @@ export const billingApi = {
     api.post('/billing/payments/verify', dto).then(r => r.data.data),
   createPaymentLink: (id: string, dto?: any) =>
     api.post(`/billing/invoices/${id}/payment-link`, dto ?? {}).then(r => r.data.data),
-  recordManualPayment: (invoiceId: string, dto: any) =>
-    api.post(`/billing/invoices/${invoiceId}/payments`, dto).then(r => r.data.data),
+  recordManualPayment: (invoiceId: string, dto: any, idempotencyKey?: string) =>
+    api.post(`/billing/invoices/${invoiceId}/payments`, dto, idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined).then(r => r.data.data),
   stats: () => api.get('/billing/stats').then(r => r.data.data),
   cancel: (id: string) => api.patch(`/billing/invoices/${id}/cancel`).then(r => r.data.data),
 };

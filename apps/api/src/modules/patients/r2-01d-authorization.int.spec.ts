@@ -240,7 +240,7 @@ d('R2-01d authorization on real PostgreSQL', () => {
   // ── O-8 D1: invoice ownership (dentist_id) ──────────────────────────────────────────────────────────────────────────
   describe('invoice dentist ownership', () => {
     const item = [{ description: 'Scaling', quantity: 1, unitPrice: 100 }];
-    const mk = (dto: object) => billing.create(c1, { patientId: pOne, items: item, ...dto } as any);
+    const mk = (dto: object) => billing.create(c1, { patientId: pOne, items: item, taxPercent: 18, ...dto } as any);
     it('appointment-linked: ownership comes from the appointment\'s dentist, never from the request', async () => {
       const apptX = (await prisma.appointment.create({ data: { clinicId: c1, patientId: pOne, dentistId: d1, appointmentDate: new Date('2031-05-05'), startTime: '09:00:00', endTime: '09:30:00', status: 'completed' } as any })).id;
       const inv = await mk({ appointmentId: apptX });
