@@ -63,10 +63,11 @@ describe('permission matrix: web copy equals the API source', () => {
 
 describe('navigation by role', () => {
   const labels = (role?: string | null) => navFor(role).map((n) => n.label);
-  it('pages needing a permission are filtered (Billing: billing:read, Patients: patients:read, Treatments: treatments:read, dentist-only under SEC-02)', () => {
+  it('pages needing a permission are filtered (Billing: billing:read, Patients: patients:read, Treatments: plans:read since WP-TP-1)', () => {
     const all = NAV.map((n) => n.label);
     expect(labels('dentist')).toEqual(all);
-    for (const role of ['super_admin', 'clinic_admin', 'receptionist']) expect(labels(role)).toEqual(all.filter((l) => l !== 'Treatments'));
+    expect(labels('super_admin')).toEqual(all.filter((l) => l !== 'Treatments'));              // no routine access to patient clinical details
+    for (const role of ['clinic_admin', 'receptionist']) expect(labels(role)).toEqual(all);    // plans:read (WP-TP-1)
     // R2-01d (D1): analytics:read now guards every analytics route, so an assistant is not offered Dashboard or Reports either
     expect(labels('assistant')).toEqual(all.filter((l) => !['Billing', 'Patients', 'Treatments', 'Dashboard', 'Reports'].includes(l)));
   });

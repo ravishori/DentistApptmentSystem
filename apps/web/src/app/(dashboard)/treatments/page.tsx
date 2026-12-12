@@ -1,233 +1,94 @@
 'use client';
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { treatmentsApi, TREATMENTS_API_AVAILABLE } from '@/lib/api';
-import { EmptyState } from '@/components/ui/empty-state';
+import { useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { treatmentsApi } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { hasPermission } from '@/lib/permissions';
 import { Header } from '@/components/layout/header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Search, Plus, Stethoscope, X, ChevronDown, ChevronUp, CheckCircle2,
-} from 'lucide-react';
-import { toast } from 'sonner';
-import { formatCurrency, formatDentist } from '@/lib/utils';
-import { cn } from '@/lib/utils';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ErrorState } from '@/components/ui/error-state';
+import { Stethoscope, Plus, Search } from 'lucide-react';
+import { PlanCard } from '@/components/treatments/plan-card';
+import { NewPlanDialog } from '@/components/treatments/new-plan-dialog';
+import { CatalogPanel } from '@/components/treatments/catalog-panel';
 
-function TreatmentCard({ plan }: { plan: any }) {
-  const [expanded, setExpanded] = useState(false);
-  const completedCount = plan.items?.filter((i: any) => i.isCompleted).length ?? 0;
-  const totalCount = plan.items?.length ?? 0;
-  const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
-
-  return (
-    <Card className="overflow-hidden">
-      <CardContent className="p-0">
-        <div className="p-5">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 bg-purple-100 rounded-xl flex items-center justify-center shrink-0">
-              <Stethoscope className="w-5 h-5 text-purple-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-slate-900">{plan.planTitle}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {plan.patient?.fullName} · {formatDentist(plan.dentist?.fullName)}
-                  </p>
-                  {plan.diagnosis && (
-                    <p className="text-xs text-slate-400 italic mt-1">{plan.diagnosis}</p>
-                  )}
-                </div>
-                <div className="text-right shrink-0">
-                  <StatusBadge status={plan.status} className="mb-1.5" />
-                  <p className="text-sm font-bold text-slate-800">
-                    {formatCurrency(plan.totalEstimatedCost ?? 0)}
-                  </p>
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              {totalCount > 0 && (
-                <div className="mt-3">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] text-slate-400">Progress</span>
-                    <span className="text-[11px] font-medium text-slate-600">
-                      {completedCount}/{totalCount} items · {pct}%
-                    </span>
-                  </div>
-                  <div className="w-full bg-slate-100 rounded-full h-1.5">
-                    <div
-                      className="bg-emerald-500 h-1.5 rounded-full transition-all duration-500"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {totalCount > 0 && (
-            <button
-              onClick={() => setExpanded(!expanded)}
-              className="mt-3 ml-13 flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 font-medium"
-            >
-              {expanded ? (
-                <><ChevronUp className="w-3 h-3" /> Hide items</>
-              ) : (
-                <><ChevronDown className="w-3 h-3" /> Show {totalCount} items</>
-              )}
-            </button>
-          )}
-        </div>
-
-        {expanded && totalCount > 0 && (
-          <div className="border-t border-slate-100 bg-slate-50/50">
-            {plan.items.map((item: any, idx: number) => (
-              <div
-                key={item.id}
-                className={cn(
-                  'flex items-center justify-between px-5 py-2.5 text-sm',
-                  idx !== plan.items.length - 1 && 'border-b border-slate-100',
-                )}
-              >
-                <div className="flex items-center gap-2.5">
-                  {item.isCompleted ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <div className="w-4 h-4 rounded-full border-2 border-slate-300 shrink-0" />
-                  )}
-                  <span className={cn(
-                    'text-slate-700',
-                    item.isCompleted && 'line-through text-slate-400',
-                  )}>
-                    {item.description}
-                  </span>
-                  {item.toothNumber && (
-                    <span className="text-[10px] bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded font-medium">
-                      T#{item.toothNumber}
-                    </span>
-                  )}
-                </div>
-                <span className="text-slate-600 font-medium shrink-0 ml-3">
-                  {formatCurrency(item.estimatedCost ?? 0)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
+type View = 'plans' | 'catalog';
 
 export default function TreatmentsPage() {
-  if (!TREATMENTS_API_AVAILABLE) {
+  const { user } = useAuth();
+  const params = useSearchParams();
+  const patientId = params?.get('patientId') ?? undefined;
+  const canRead = hasPermission(user?.role, 'plans:read');
+  const canWrite = hasPermission(user?.role, 'plans:write');
+  const canManageCatalog = hasPermission(user?.role, 'catalog:manage');
+  const [view, setView] = useState<View>('plans');
+  const [search, setSearch] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  const plans = useQuery({
+    queryKey: ['treatments', patientId ?? 'all'],
+    queryFn: () => treatmentsApi.list({ ...(patientId && { patientId }), limit: 100 }),
+    enabled: canRead,
+  });
+
+  if (!canRead) {
     return (
       <div>
         <Header title="Treatment Plans" subtitle="Manage patient treatment plans" />
         <div className="page-content">
-          <Card>
-            <CardContent>
-              <EmptyState
-                icon={<Stethoscope />}
-                title="Treatment plans are not available yet"
-                description="This feature is switched off until its access rules are approved. Record clinical work in the patient's EHR visits for now."
-              />
-            </CardContent>
-          </Card>
+          <EmptyState icon={<Stethoscope />} title="You do not have access to treatment plans" description="Ask a clinic administrator if you need access." />
         </div>
       </div>
     );
   }
-  return <TreatmentsPageContent />;
-}
 
-function TreatmentsPageContent() {
-  const [search, setSearch] = useState('');
-
-  const { data, isLoading } = useQuery({
-    queryKey: ['treatments', search],
-    queryFn: () => treatmentsApi.list({ search: search || undefined, limit: 50 }),
-  });
-
-  const filtered = (data ?? []).filter((p: any) =>
-    !search ||
-    p.planTitle?.toLowerCase().includes(search.toLowerCase()) ||
-    p.patient?.fullName?.toLowerCase().includes(search.toLowerCase()),
-  );
+  const q = search.trim().toLowerCase();
+  const rows: any[] = (plans.data ?? []).filter((p: any) => !q || p.planTitle?.toLowerCase().includes(q) || p.patient?.fullName?.toLowerCase().includes(q));
 
   return (
     <div>
       <Header
         title="Treatment Plans"
-        subtitle="Manage patient treatment plans"
-        actions={
-          <Button size="sm">
-            <Plus className="w-3.5 h-3.5" />
-            New Plan
-          </Button>
-        }
+        subtitle={canWrite ? 'Plan, present and track patient treatment' : 'Treatment plans and prices (read only)'}
+        actions={canWrite && view === 'plans' ? <Button size="sm" onClick={() => setCreating(true)}><Plus className="h-3.5 w-3.5" /> New Plan</Button> : undefined}
       />
-
-      <div className="page-content">
-        {/* Stats strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {[
-            { label: 'Active Plans', value: data?.filter((p: any) => p.status === 'in_progress').length ?? 0, color: 'text-blue-600 bg-blue-50' },
-            { label: 'Completed', value: data?.filter((p: any) => p.status === 'completed').length ?? 0, color: 'text-emerald-600 bg-emerald-50' },
-            { label: 'Pending Acceptance', value: data?.filter((p: any) => p.status === 'presented').length ?? 0, color: 'text-orange-600 bg-orange-50' },
-            { label: 'Total Value', value: formatCurrency(data?.reduce((s: number, p: any) => s + (p.totalEstimatedCost ?? 0), 0) ?? 0), color: 'text-purple-600 bg-purple-50' },
-          ].map((s) => (
-            <Card key={s.label}>
-              <CardContent className="p-4">
-                <p className={`text-xl font-bold ${s.color.split(' ')[0]}`}>{s.value}</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">{s.label}</p>
-              </CardContent>
-            </Card>
+      <div className="page-content space-y-4">
+        <div role="tablist" aria-label="Treatment views" className="flex gap-2 border-b">
+          {(['plans', 'catalog'] as View[]).map((v) => (
+            <button key={v} role="tab" aria-selected={view === v} type="button" onClick={() => setView(v)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${view === v ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>
+              {v === 'plans' ? 'Plans' : 'Procedure catalog'}
+            </button>
           ))}
         </div>
 
-        {/* Search */}
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search by plan title or patient name…"
-          icon={<Search className="w-4 h-4" />}
-          className="max-w-sm"
-        />
+        {view === 'catalog' && <CatalogPanel canManage={canManageCatalog} />}
 
-        {/* Plans list */}
-        {isLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Card key={i}><CardContent className="p-5"><Skeleton className="h-24" /></CardContent></Card>
-            ))}
-          </div>
-        ) : filtered.length === 0 ? (
-          <Card>
-            <CardContent className="py-16 text-center">
-              <Stethoscope className="w-12 h-12 text-slate-200 mx-auto mb-3" />
-              <p className="text-slate-500 text-sm font-medium">
-                {search ? `No plans matching "${search}"` : 'No treatment plans yet'}
-              </p>
-              {!search && (
-                <Button variant="outline" size="sm" className="mt-3">
-                  <Plus className="w-3.5 h-3.5" /> Create first plan
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {filtered.map((plan: any) => (
-              <TreatmentCard key={plan.id} plan={plan} />
-            ))}
-          </div>
+        {view === 'plans' && (
+          <>
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" aria-hidden="true" />
+              <Input aria-label="Search plans" className="pl-9" placeholder="Search by plan or patient" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+            {plans.isLoading && <div className="space-y-3" aria-busy="true" data-testid="plans-loading">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 w-full" />)}</div>}
+            {plans.isError && <ErrorState error={plans.error} title="Could not load treatment plans" onRetry={() => plans.refetch()} retrying={plans.isFetching} />}
+            {plans.isSuccess && rows.length === 0 && (
+              <EmptyState
+                icon={<Stethoscope />}
+                title={q ? 'No plans match your search' : 'No treatment plans yet'}
+                description={q ? undefined : canWrite ? 'Create the first plan from your clinic procedure catalog.' : 'Plans created by dentists will appear here.'}
+                action={!q && canWrite ? <Button size="sm" onClick={() => setCreating(true)}><Plus className="h-3.5 w-3.5" /> New Plan</Button> : undefined}
+              />
+            )}
+            {plans.isSuccess && rows.length > 0 && <div className="space-y-3">{rows.map((p) => <PlanCard key={p.id} plan={p} canWrite={canWrite} />)}</div>}
+          </>
         )}
       </div>
+      {canWrite && <NewPlanDialog open={creating} onClose={() => setCreating(false)} />}
     </div>
   );
 }

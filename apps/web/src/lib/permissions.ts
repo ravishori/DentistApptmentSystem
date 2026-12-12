@@ -8,6 +8,7 @@ export type Permission =
   | 'appointments:read' | 'appointments:write' | 'appointments:manage'
   | 'billing:read' | 'billing:write'
   | 'treatments:read' | 'treatments:write'
+  | 'plans:read' | 'plans:write' | 'catalog:manage'
   | 'documents:write' | 'clinicaldocs:write'
   | 'whatsapp:send' | 'whatsapp:read' | 'whatsapp:broadcast'
   | 'analytics:read'
@@ -19,6 +20,7 @@ export const ROLE_PERMISSIONS: Record<string, ReadonlySet<Permission>> = {
     'patients:read',
     'appointments:read', 'appointments:write',
     'treatments:read', 'treatments:write',
+    'plans:read', 'plans:write',
     'documents:write', 'clinicaldocs:write',
     'billing:read',
     'whatsapp:send',
@@ -28,6 +30,7 @@ export const ROLE_PERMISSIONS: Record<string, ReadonlySet<Permission>> = {
   receptionist: new Set<Permission>([
     'patients:read', 'patients:write',
     'appointments:read', 'appointments:write',
+    'plans:read',
     'billing:read', 'billing:write',
     'documents:write', 'clinicaldocs:write',
     'whatsapp:send',
@@ -40,10 +43,10 @@ export const ROLE_PERMISSIONS: Record<string, ReadonlySet<Permission>> = {
  * Clinical permissions are not covered by the owner/admin bypass (SEC-02): administrators hold them only if listed in
  * ADMIN_CLINICAL_GRANTS, which mirrors the API constant of the same name. OWNER DECISION PENDING: both are empty.
  */
-export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write'];
+export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write', 'plans:read', 'plans:write'];
 export const ADMIN_CLINICAL_GRANTS: Readonly<Record<string, Permission[]>> = Object.freeze({
   super_admin: [] as Permission[],
-  clinic_admin: [] as Permission[],
+  clinic_admin: ['plans:read'] as Permission[],
 });
 
 /** What the add-patient form may offer. Convenience only: the API enforces the same rules (403 on a clinical field without treatments:write, 403 on create without patients:write). */

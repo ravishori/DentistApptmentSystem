@@ -405,7 +405,9 @@ model User {
   bookedAppointments    Appointment[]          @relation("BookedByAppointments")
   cancelledAppointments Appointment[]          @relation("CancelledAppointments")
   slots                 AppointmentSlot[]
-  treatmentPlans        TreatmentPlan[]
+  treatmentPlans        TreatmentPlan[]        @relation("PlanDentist")
+  plansAccepted         TreatmentPlan[]        @relation("PlanAcceptedBy")
+  planItemsCompleted    TreatmentPlanItem[]    @relation("ItemCompletedBy")
   treatments            Treatment[]
   invoicesCreated       Invoice[]  @relation("InvoiceCreatedBy")
   invoicesOwned         Invoice[]  @relation("InvoiceDentist")
@@ -675,6 +677,7 @@ model TreatmentPlan {
   // netCost is a generated column in SQL; recompute in app or use raw query
   presentedAt   DateTime?           @map("presented_at") @db.Timestamptz(6)
   acceptedAt    DateTime?           @map("accepted_at") @db.Timestamptz(6)
+  acceptedById  String?             @map("accepted_by_id") @db.Uuid // WP-TP-1: staff member who recorded the patient's acceptance
   completedAt   DateTime?           @map("completed_at") @db.Timestamptz(6)
   cancelledAt   DateTime?           @map("cancelled_at") @db.Timestamptz(6)
   createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -682,7 +685,8 @@ model TreatmentPlan {
 
   clinic  Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   patient Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  dentist User     @relation(fields: [dentistId], references: [id])
+  dentist    User                @relation("PlanDentist", fields: [dentistId], references: [id])
+  acceptedBy User?               @relation("PlanAcceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
   items   TreatmentPlanItem[]
 
   @@index([clinicId])
@@ -704,12 +708,14 @@ model TreatmentPlanItem {
   // lineTotal is generated in SQL
   status          TreatmentStatus @default(planned)
   completedAt     DateTime?       @map("completed_at") @db.Timestamptz(6)
+  completedById   String?         @map("completed_by_id") @db.Uuid // WP-TP-1: staff member who completed the procedure
   completedApptId String?         @map("completed_appt_id") @db.Uuid
   sortOrder       Int             @default(0) @map("sort_order")
 
   treatmentPlan TreatmentPlan @relation(fields: [treatmentPlanId], references: [id], onDelete: Cascade)
   procedure     Procedure?    @relation(fields: [procedureId], references: [id])
   completedAppt Appointment?  @relation(fields: [completedApptId], references: [id])
+  completedBy   User?         @relation("ItemCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
 
   @@index([treatmentPlanId])
   @@map("treatment_plan_items")

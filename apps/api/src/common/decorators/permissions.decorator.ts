@@ -25,6 +25,8 @@ export type Permission =
   | 'appointments:read'| 'appointments:write' | 'appointments:manage'
   | 'billing:read'     | 'billing:write'
   | 'treatments:read'  | 'treatments:write'
+  | 'plans:read'       | 'plans:write'       // WP-TP-1: treatment plans (clinical, administrators read-only via ADMIN_CLINICAL_GRANTS)
+  | 'catalog:manage'                         // WP-TP-1: clinic procedure catalog (non-clinical; administrators)
   | 'documents:write'      // O-8 D2: upload / edit / delete patient documents (administrative types)
   | 'clinicaldocs:write'    // O-8 D2: ADDITIONALLY required for clinical document types (xray, report, lab_result, prescription, photo). Never implies reading them.
   | 'whatsapp:send'    | 'whatsapp:read' | 'whatsapp:broadcast'

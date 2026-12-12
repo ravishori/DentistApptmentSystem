@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ehrApi, patientsApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatDentist } from '@/lib/utils';
+import { hasPermission } from '@/lib/permissions';
 import { canViewClinical, canWriteClinical, NO_CLINICAL_ACCESS } from '@/lib/ehr';
 import { DentalChart } from '@/components/dental-chart/DentalChart';
 import { DentalChart as ChartType } from '@/components/dental-chart/types';
@@ -85,6 +86,7 @@ function EhrContent({ patientId, role, userId }: { patientId: string; role?: str
         </div>
         <div className="flex gap-2">
           {!patientFailed && canWrite && <Button type="button" onClick={() => setVisitDialog('new')}>New visit</Button>}
+          {!patientFailed && hasPermission(role, 'plans:read') && <Link href={`/treatments?patientId=${patientId}`} className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50">Treatment plans</Link>}
           {!patientFailed && <Link href={`/patients/${patientId}/prescriptions`} className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 transition-colors">Prescriptions</Link>}
         </div>
       </div>

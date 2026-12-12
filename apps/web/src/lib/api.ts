@@ -186,17 +186,28 @@ export const reportsApi = {
       .catch(async (e) => { await readBlobError(e); throw e; }),
 };
 
-// ─── Treatments ───────────────────────────────────────────────────────────────
-/** The /treatments controller is not mounted on the API yet (pending permission and price-visibility decisions). */
-export const TREATMENTS_API_AVAILABLE = false;
+// ─── Treatments (WP-TP-1: plans + clinic procedure catalog) ───────────
+/** The /treatments API is mounted. Kept as a flag so tests and the page can state the dependency explicitly. */
+export const TREATMENTS_API_AVAILABLE = true;
 export const treatmentsApi = {
-  list: (params?: any) => api.get('/treatments', { params }).then(r => r.data.data),
+  list: (params?: { patientId?: string; status?: string; limit?: number }) => api.get('/treatments', { params }).then(r => r.data.data),
   get: (id: string) => api.get(`/treatments/${id}`).then(r => r.data.data),
+  history: (id: string) => api.get(`/treatments/${id}/history`).then(r => r.data.data),
   create: (dto: any) => api.post('/treatments', dto).then(r => r.data.data),
-  updateStatus: (id: string, status: string) =>
-    api.patch(`/treatments/${id}/status`, { status }).then(r => r.data.data),
-  procedures: () =>
-    api.get('/treatments/procedures/catalog').then(r => r.data.data),
+  update: (id: string, dto: any) => api.patch(`/treatments/${id}`, dto).then(r => r.data.data),
+  updateStatus: (id: string, status: string, reason?: string) =>
+    api.patch(`/treatments/${id}/status`, { status, ...(reason ? { reason } : {}) }).then(r => r.data.data),
+  addItem: (id: string, dto: any) => api.post(`/treatments/${id}/items`, dto).then(r => r.data.data),
+  updateItem: (id: string, itemId: string, dto: any) => api.patch(`/treatments/${id}/items/${itemId}`, dto).then(r => r.data.data),
+  removeItem: (id: string, itemId: string, reason?: string) =>
+    api.delete(`/treatments/${id}/items/${itemId}`, { data: reason ? { reason } : {} }).then(r => r.data.data),
+  completeItem: (id: string, itemId: string, appointmentId?: string) =>
+    api.post(`/treatments/${id}/items/${itemId}/complete`, appointmentId ? { appointmentId } : {}).then(r => r.data.data),
+  procedures: () => api.get('/treatments/procedures').then(r => r.data.data),
+  allProcedures: () => api.get('/treatments/procedures/all').then(r => r.data.data),
+  createProcedure: (dto: any) => api.post('/treatments/procedures', dto).then(r => r.data.data),
+  updateProcedure: (id: string, dto: any) => api.patch(`/treatments/procedures/${id}`, dto).then(r => r.data.data),
+  seedProcedures: () => api.post('/treatments/procedures/seed-defaults', {}).then(r => r.data.data),
 };
 
 // ─── Analytics ────────────────────────────────────────────────────────────────

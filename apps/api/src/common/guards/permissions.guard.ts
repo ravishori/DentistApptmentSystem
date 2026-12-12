@@ -18,6 +18,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
     'patients:read',
     'appointments:read', 'appointments:write',
     'treatments:read',   'treatments:write',
+    'plans:read',        'plans:write',
     'documents:write',   'clinicaldocs:write',
     'billing:read',
     'whatsapp:send',
@@ -28,6 +29,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
   receptionist: new Set<Permission>([
     'patients:read',     'patients:write',
     'appointments:read', 'appointments:write',
+    'plans:read',        // WP-TP-1: receptionists read treatment plans and prices only
     'billing:read',      'billing:write',
     'documents:write',   'clinicaldocs:write',   // front-desk scanning workflow; upload only, reading clinical documents still needs treatments:read
     'whatsapp:send',
@@ -39,13 +41,13 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
 /**
  * Clinical permissions (SEC-02 phase 1): clinical information is NOT covered by the owner/admin bypass. super_admin and
  * clinic_admin hold every NON-clinical permission, but hold a clinical permission only if it is listed here.
- * OWNER DECISION PENDING: both lists are empty, so administrators have no clinical access (EHR, visits, diagnoses,
- * prescriptions, allergies, medical history). Add entries only on an explicit owner decision.
+ * OWNER DECISION PENDING for EHR/prescriptions: administrators have no access to EHR, visits, diagnoses,
+ * prescriptions, allergies or medical history. The only grant is plans:read for clinic_admin (WP-TP-1, owner-approved read-only treatment plans). Add entries only on an explicit owner decision.
  */
-export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write'];
+export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write', 'plans:read', 'plans:write'];
 export const ADMIN_CLINICAL_GRANTS: Readonly<Record<string, Permission[]>> = Object.freeze({
   super_admin: [] as Permission[],
-  clinic_admin: [] as Permission[],
+  clinic_admin: ['plans:read'] as Permission[],   // WP-TP-1 (owner-approved): clinic administrators read treatment plans; nothing else clinical
 });
 
 /** True when the role holds the permission (owners/admins hold every non-clinical permission; unknown roles hold none). */
