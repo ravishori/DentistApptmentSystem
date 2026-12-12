@@ -8,9 +8,12 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaClient, UserRole } from '@prisma/client';
 import { RevenueAccessService } from './revenue-access.service';
 import { RevenueAnalyticsService } from './revenue-analytics.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('Revenue analytics on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
@@ -49,6 +52,7 @@ d('Revenue analytics on PostgreSQL', () => {
   }
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mk = (n: string) => prisma.clinic.create({ data: { name: n, slug: `${n}${stamp}`, email: `${n}${stamp}@rev.test` } as any });
     A = (await mk('reva')).id;
     B = (await mk('revb')).id;

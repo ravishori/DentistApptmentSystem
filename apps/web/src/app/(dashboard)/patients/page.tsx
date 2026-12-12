@@ -1,10 +1,11 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'use-debounce';
 import { format } from 'date-fns';
 import { ErrorState } from '@/components/ui/error-state';
 import { describeApiError } from '@/lib/api-error';
+import { normalizePhone } from '@/lib/phone';
 import { buildPatientPayload } from '@/lib/payloads';
 import { patientsApi } from '@/lib/api';
 import { Header } from '@/components/layout/header';
@@ -25,105 +26,17 @@ import {
 import { toast } from 'sonner';
 import { formatDate, getInitials, formatCurrency } from '@/lib/utils';
 import Link from 'next/link';
+import { useAuth } from '@/lib/auth';
+import { hasPermission, patientFormAccess } from '@/lib/permissions';
+import { ClinicalProfile } from '@/components/patients/clinical-profile';
+import { AddPatientModal } from '@/components/patients/add-patient-modal';
+import { PatientQuickActions } from '@/components/patients/quick-actions';
 import { ModalBehavior } from '@/components/ui/modal-behavior';
-
-// ── Add Patient Modal ─────────────────────────────────────────────────────────
-function AddPatientModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
-  const [form, setForm] = useState({
-    fullName: '', phone: '', email: '', dateOfBirth: '',
-    gender: 'MALE', bloodGroup: '', address: '',
-  });
-  const [saving, setSaving] = useState(false);
-
-  const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;                // double-submit protection
-    setSaving(true);
-    try {
-      await patientsApi.create(buildPatientPayload(form));
-      toast.success('Patient added successfully');
-      onSuccess();
-      onClose();
-    } catch (err) {
-      toast.error(describeApiError(err, 'Failed to add patient'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div role="dialog" aria-modal="true" aria-label="Add New Patient" className="fixed inset-0 z-50 flex items-center justify-center p-4"><ModalBehavior onClose={onClose} />
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" aria-hidden="true" onClick={onClose} />
-      <Card className="relative w-full max-w-lg shadow-2xl">
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-base">Add New Patient</CardTitle>
-            <button type="button" onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-600 transition-colors focus-visible:ring-2 focus-visible:ring-ring rounded">
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="col-span-2">
-                <label className="label">Full Name *</label>
-                <Input value={form.fullName} onChange={(e) => set('fullName', e.target.value)}
-                  placeholder="Patient full name" required />
-              </div>
-              <div>
-                <label className="label">Phone *</label>
-                <Input value={form.phone} onChange={(e) => set('phone', e.target.value)}
-                  placeholder="+91 98765 43210" required />
-              </div>
-              <div>
-                <label className="label">Email</label>
-                <Input value={form.email} onChange={(e) => set('email', e.target.value)}
-                  type="email" placeholder="patient@email.com" />
-              </div>
-              <div>
-                <label className="label">Date of Birth</label>
-                <Input value={form.dateOfBirth} onChange={(e) => set('dateOfBirth', e.target.value)}
-                  type="date" />
-              </div>
-              <div>
-                <label className="label">Gender</label>
-                <select className="input-base w-full" value={form.gender} onChange={(e) => set('gender', e.target.value)}>
-                  <option value="MALE">Male</option>
-                  <option value="FEMALE">Female</option>
-                  <option value="OTHER">Other</option>
-                </select>
-              </div>
-              <div>
-                <label className="label">Blood Group</label>
-                <select className="input-base w-full" value={form.bloodGroup} onChange={(e) => set('bloodGroup', e.target.value)}>
-                  <option value="">Unknown</option>
-                  {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => (
-                    <option key={bg} value={bg}>{bg}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="col-span-2">
-                <label className="label">Address</label>
-                <Input value={form.address} onChange={(e) => set('address', e.target.value)}
-                  placeholder="Street, City, State" />
-              </div>
-            </div>
-            <div className="flex gap-2 pt-1">
-              <Button type="button" variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
-              <Button type="submit" className="flex-1" loading={saving}>Add Patient</Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
 
 // ── Patient Detail Drawer ─────────────────────────────────────────────────────
 function PatientDrawer({ patientId, onClose }: { patientId: string; onClose: () => void }) {
+  const { user } = useAuth();
+  const canBook = hasPermission(user?.role, 'appointments:write');
   const { data: patient, isLoading } = useQuery({
     queryKey: ['patient', patientId],
     queryFn: () => patientsApi.findOne(patientId),
@@ -199,7 +112,8 @@ function PatientDrawer({ patientId, onClose }: { patientId: string; onClose: () 
                     // Invoice count and balance are removed by the API for roles without billing access — hide, don't show 0
                     ...(patient?.financialsRestricted ? [] : [
                       { label: 'Invoices', value: patient?._count?.invoices ?? 0 },
-                      { label: 'Balance', value: formatCurrency(patient?.outstandingBalance ?? 0) },
+                      // R2-01d: dentists receive no balance at all; show a dash, never a misleading ₹0
+                      { label: 'Balance', value: patient?.outstandingBalance === undefined ? '—' : formatCurrency(patient.outstandingBalance) },
                     ]),
                   ].map((s) => (
                     <div key={s.label} className="bg-slate-50 rounded-xl p-2.5 text-center">
@@ -209,11 +123,15 @@ function PatientDrawer({ patientId, onClose }: { patientId: string; onClose: () 
                   ))}
                 </div>
 
+                <ClinicalProfile patient={patient} role={user?.role} />
+
                 <Button size="sm" className="w-full" asChild>
                   <Link href={`/patients/${patientId}/ehr`}>
                     View Full Profile <ChevronRight className="w-3.5 h-3.5 ml-1" />
                   </Link>
                 </Button>
+
+                <PatientQuickActions patientId={patientId} phone={patient?.phone} canBook={canBook} />
               </div>
 
               <Separator />
@@ -250,6 +168,8 @@ export default function PatientsPage() {
   const [search] = useDebounce(searchInput, 300);
   const [page, setPage] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
+  const { user: listUser } = useAuth();
+  const canCreate = patientFormAccess(listUser?.role).canCreate;
   const [drawerPatientId, setDrawerPatientId] = useState<string | null>(null);
 
   const LIMIT = 20;
@@ -272,10 +192,10 @@ export default function PatientsPage() {
         title="Patients"
         subtitle="CRM & patient records"
         actions={
-          <Button size="sm" onClick={() => setShowAdd(true)}>
+          canCreate ? (<Button size="sm" onClick={() => setShowAdd(true)}>
             <Plus className="w-3.5 h-3.5" />
             Add Patient
-          </Button>
+          </Button>) : undefined
         }
       />
 
@@ -306,6 +226,7 @@ export default function PatientsPage() {
         <Card>
           <div className="p-4 border-b border-slate-100">
             <Input
+              aria-label="Search patients"
               value={searchInput}
               onChange={(e) => { setSearchInput(e.target.value); setPage(1); }}
               placeholder="Search by name, phone, or patient code…"
@@ -350,7 +271,7 @@ export default function PatientsPage() {
                       <p className="text-sm font-medium">
                         {search ? `No patients matching "${search}"` : 'No patients yet'}
                       </p>
-                      {!search && (
+                      {!search && canCreate && (
                         <Button size="sm" variant="outline" onClick={() => setShowAdd(true)} className="mt-1">
                           <Plus className="w-3.5 h-3.5" /> Add first patient
                         </Button>
@@ -422,8 +343,9 @@ export default function PatientsPage() {
         </Card>
       </div>
 
-      {showAdd && (
+      {showAdd && canCreate && (
         <AddPatientModal
+          role={listUser?.role}
           onClose={() => setShowAdd(false)}
           onSuccess={() => qc.invalidateQueries({ queryKey: ['patients'] })}
         />

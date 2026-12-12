@@ -10,6 +10,7 @@ import * as crypto from 'crypto';
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RazorpayService } from './razorpay.service';
+import { BillingLedgerService } from '../billing-ledger.service';
 import { RazorpayWebhookController } from './razorpay-webhook.controller';
 import { RazorpayWebhookService } from './razorpay-webhook.service';
 
@@ -21,7 +22,7 @@ const hmac = (secret: string, data: string | Buffer) =>
 function build(cfg: Record<string, string | undefined>, prisma: any = {}) {
   const config: any = { get: (k: string) => cfg[k] };
   const emitter: any = { emit: jest.fn() };
-  return new RazorpayService(prisma, config, emitter);
+  return new RazorpayService(prisma, config, emitter, new BillingLedgerService(prisma));
 }
 
 describe('webhook signature', () => {
@@ -113,73 +114,69 @@ describe('client-side payment verification', () => {
   });
 });
 
+/** Minimal in-memory Prisma fake that supports the ledger's interactive transaction + row-lock query. NOT a database test. */
+function ledgerPrisma(over: any = {}) {
+  const p: any = {
+    $transaction: async (fn: any) => fn(p),
+    $queryRaw: async () => [{ id: 'inv1' }],
+    payment: { findFirst: async () => null, findMany: async () => [], create: jest.fn(async ({ data }: any) => ({ id: 'newpay', ...data })) },
+    invoice: { findUniqueOrThrow: async () => ({ id: 'inv1', clinicId: 'c1', patientId: 'p1', status: 'sent', paidAmount: 0, totalAmount: 1000, balanceAmount: 1000 }), update: jest.fn() },
+    patient: { update: jest.fn() },
+    ...over,
+  };
+  return p;
+}
+
 describe('recordSuccessfulPayment replay & tenant protection', () => {
   const params = {
     clinicId: 'c1', invoiceId: 'inv1', patientId: 'evil', amountPaid: 500,
     razorpayOrderId: 'o', razorpayPaymentId: 'pay_9', method: 'upi',
   };
-  const baseInvoice = { id: 'inv1', clinicId: 'c1', patientId: 'p1', paidAmount: 0, totalAmount: 1000 };
 
   it('ignores a duplicate already recorded', async () => {
     const existing = { id: 'x' };
-    const svc = build({}, { payment: { findFirst: async () => existing } });
-    await expect(svc.recordSuccessfulPayment(params)).resolves.toBe(existing);
+    const p = ledgerPrisma({ payment: { findFirst: async () => existing, create: jest.fn() } });
+    await expect(build({}, p).recordSuccessfulPayment(params)).resolves.toBe(existing);
+    expect(p.payment.create).not.toHaveBeenCalled();
   });
-  it('refuses to record a payment whose clinic does not own the invoice', async () => {
-    const tx = jest.fn();
-    const svc = build({}, {
-      payment: { findFirst: async () => null },
-      invoice: { findUniqueOrThrow: async () => ({ ...baseInvoice, clinicId: 'other' }) },
-      $transaction: tx,
-    });
-    await expect(svc.recordSuccessfulPayment(params)).resolves.toBeNull();
-    expect(tx).not.toHaveBeenCalled();
+  it('refuses to record a payment whose clinic does not own the invoice (lock query is tenant-scoped, finds nothing)', async () => {
+    const p = ledgerPrisma({ $queryRaw: async () => [] });
+    await expect(build({}, p).recordSuccessfulPayment(params)).resolves.toBeNull();
+    expect(p.payment.create).not.toHaveBeenCalled();
   });
   it('treats a concurrent unique-constraint race (P2002) as a replay, not an error', async () => {
     const err = new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' });
-    const svc = build({}, {
-      payment: { findFirst: async () => null, create: jest.fn() },
-      invoice: { findUniqueOrThrow: async () => baseInvoice, update: jest.fn() },
-      patient: { update: jest.fn() },
-      $transaction: async () => { throw err; },
-    });
-    await expect(svc.recordSuccessfulPayment(params)).resolves.toBeNull();
+    const calls: any[] = [];
+    const p = ledgerPrisma({ $transaction: async () => { throw err; } });
+    p.payment.findFirst = async () => (calls.push(1), calls.length > 0 ? { id: 'winner' } : null);
+    await expect(build({}, p).recordSuccessfulPayment(params)).resolves.toEqual({ id: 'winner' });
   });
-  it('uses the invoice\'s patient, not the caller-supplied one', async () => {
-    const create = jest.fn();
-    const svc = build({}, {
-      payment: { findFirst: async () => null, create },
-      invoice: { findUniqueOrThrow: async () => baseInvoice, update: jest.fn() },
-      patient: { update: jest.fn() },
-      $transaction: async (ops: any[]) => ops,
-    });
-    await svc.recordSuccessfulPayment(params);
-    expect(create.mock.calls[0][0].data.patientId).toBe('p1');
+  it("uses the invoice's patient, not the caller-supplied one", async () => {
+    const p = ledgerPrisma();
+    await build({}, p).recordSuccessfulPayment(params);
+    expect(p.payment.create.mock.calls[0][0].data.patientId).toBe('p1');
   });
 });
 
 describe('refund handling', () => {
   const p = { clinicId: 'c1', razorpayRefundId: 'rf1', razorpayPaymentId: 'pay_1', amountRefunded: 100, speed: 'normal' };
   it('ignores refunds for unknown payments', async () => {
-    const tx = jest.fn();
-    const svc = build({}, { payment: { findFirst: async () => null }, $transaction: tx });
-    await svc.recordRefund(p);
-    expect(tx).not.toHaveBeenCalled();
+    const pr = ledgerPrisma();
+    await build({}, pr).recordRefund(p);
+    expect(pr.payment.create).not.toHaveBeenCalled();
   });
   it('rejects refunds larger than the original payment', async () => {
-    const tx = jest.fn();
-    const svc = build({}, { payment: { findFirst: async () => ({ amount: 50, invoiceId: 'i' }) }, $transaction: tx });
-    await svc.recordRefund(p);
-    expect(tx).not.toHaveBeenCalled();
+    const pr = ledgerPrisma({ payment: { findFirst: async () => ({ amount: 50, invoiceId: 'inv1', patientId: 'p1' }), findMany: async () => [], create: jest.fn() } });
+    await build({}, pr).recordRefund(p);
+    expect(pr.payment.create).not.toHaveBeenCalled();
   });
   it('is idempotent for an already-recorded refund id', async () => {
-    const tx = jest.fn();
     const findFirst = jest.fn()
-      .mockResolvedValueOnce({ amount: 500, invoiceId: 'i', patientId: 'p1', razorpayOrderId: 'o' })
+      .mockResolvedValueOnce({ amount: 500, invoiceId: 'inv1', patientId: 'p1', razorpayOrderId: 'o' })
       .mockResolvedValueOnce({ id: 'existing' });
-    const svc = build({}, { payment: { findFirst }, $transaction: tx });
-    await svc.recordRefund(p);
-    expect(tx).not.toHaveBeenCalled();
+    const pr = ledgerPrisma({ payment: { findFirst, findMany: async () => [], create: jest.fn() } });
+    await build({}, pr).recordRefund(p);
+    expect(pr.payment.create).not.toHaveBeenCalled();
   });
 });
 

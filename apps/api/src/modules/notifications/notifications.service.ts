@@ -4,6 +4,7 @@ import { InjectQueue } from '@nestjs/bull';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Queue } from 'bull';
 import { PrismaService } from '../../prisma/prisma.service';
+import { getRequestId } from '../../common/observability/context-store';
 
 export const NOTIFICATION_QUEUE = 'notifications';
 
@@ -14,6 +15,8 @@ export interface NotificationJob {
   title:       string;
   body:        string;
   data?:       Record<string, any>;
+  /** Correlation id of the request that enqueued the job (set by enqueue); lets a failed job be traced to its request. */
+  requestId?:  string;
 }
 
 @Injectable()
@@ -24,7 +27,7 @@ export class NotificationsService {
   ) {}
 
   async enqueue(job: NotificationJob) {
-    await this.queue.add(job, {
+    await this.queue.add({ ...job, requestId: job.requestId ?? getRequestId() }, {
       attempts: 3,
       backoff:  { type: 'exponential', delay: 5000 },
       removeOnComplete: 100,

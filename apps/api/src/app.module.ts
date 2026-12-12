@@ -35,6 +35,7 @@ import { PrescriptionsModule } from './modules/prescriptions/prescriptions.modul
 import { DocumentsModule } from './modules/documents/documents.module';
 import { ClinicManagementModule } from './modules/clinic-management/clinic-management.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { TreatmentsModule } from './modules/treatments/treatments.module';
 import { SanitizationMiddleware } from './common/middleware/sanitization.middleware';
 
 @Module({
@@ -85,6 +86,7 @@ import { SanitizationMiddleware } from './common/middleware/sanitization.middlew
     DocumentsModule,
     ClinicManagementModule,
     AnalyticsModule,
+    TreatmentsModule,
     ObservabilityModule,
   ],
 

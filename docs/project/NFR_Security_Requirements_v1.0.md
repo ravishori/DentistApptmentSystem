@@ -100,7 +100,7 @@
 
 | NFR-SEC ID | Requirement | Source | Type |
 |---|---|---|---|
-| NFR-SEC-OPS-001 | Swagger (`/api/docs`) SHALL NOT be exposed in production. | PFSR §2 | [!] |
+| NFR-SEC-OPS-001 | Swagger (`/api/docs`) SHALL NOT be exposed in production. | PFSR §2 | [!] (API documentation code gate implemented; deployment environment verification pending: `config/api-docs.ts`; remains open until verified on the deployed production instance) |
 | NFR-SEC-OPS-002 | Container ports SHALL be restricted to the application subnet. | PFSR §2 | [!] |
 | NFR-SEC-OPS-003 | External uptime monitoring SHALL be configured. | PFSR §2 | [!] |
 | NFR-SEC-OPS-004 | Incident response procedure SHALL be practised and up to date. | `docs/runbooks/INCIDENT_RESPONSE.md` | [A] |

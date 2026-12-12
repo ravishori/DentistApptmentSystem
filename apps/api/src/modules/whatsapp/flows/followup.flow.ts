@@ -10,6 +10,7 @@ import { WhatsappProviderPolicy } from '../whatsapp-provider.policy';
 import { WhatsappService } from '../whatsapp.service';
 import { deliverWithFailover, orderFor, rememberIfAmbiguous, ambiguityKey, DeliveryError } from '../reminder-delivery';
 import { errText } from '../../../common/observability/redaction';
+import { BackgroundFailureReporter } from '../../../common/observability/background-failures';
 
 /**
  * FOLLOW-UP FLOW
@@ -36,13 +37,19 @@ export class FollowupFlow {
     private readonly sessions: WhatsappSessionService,
     @Optional() private readonly policy?: WhatsappProviderPolicy,
     @Optional() private readonly whatsapp?: WhatsappService,
+    @Optional() private readonly failures?: BackgroundFailureReporter,
   ) {}
 
   // ── Cron: dispatch follow-ups ─────────────────────────────────────────────
   // Runs every hour. Finds appointments completed 24h ago that haven't had a follow-up.
 
   @Cron('0 0 * * * *', { name: 'followup-dispatch' })
-  async dispatch(): Promise<void> {
+  dispatch(): Promise<void> {
+    // shared reporter: fresh correlation id, one critical alert per failing tick, recovery notice
+    return this.failures ? this.failures.runCron('followup-dispatch', () => this.run()) : this.run();
+  }
+
+  private async run(): Promise<void> {
     // Eligibility is based on the appointment's SCHEDULED END, not on updated_at. updated_at is bumped by ANY write
     // (the schema.sql trigger fires on every UPDATE, including this flow's own claim/release), so it would silently push
     // a failed follow-up out of the 24–48h window and the retry would never happen.
@@ -108,8 +115,8 @@ export class FollowupFlow {
               { id: 'RATE_1', title: '⭐         Very Poor' },
             ]),
           );
-          await this.sessions.startFlow(phone, appt.clinic.id, 'FOLLOWUP', 'AWAIT_RATING');
-          await this.sessions.patchData(phone, { appointmentId: appt.id, patientName: appt.patient.fullName });
+          const fuSession = await this.sessions.startFlow(phone, appt.clinic.id, 'FOLLOWUP', 'AWAIT_RATING');
+          await this.sessions.patchData(fuSession, { appointmentId: appt.id, patientName: appt.patient.fullName });
         } catch (err) {
           this.logger.warn(`Follow-up rating prompt failed after the template was delivered → appt ${appt.id}: ${errText(err)}`);
         }
@@ -141,6 +148,7 @@ export class FollowupFlow {
         await rememberIfAmbiguous(key, err);   // pin retries to the provider whose outcome is unknown
         await releaseReminder(this.prisma, appt.id, 'followup');   // nothing confirmed delivered → retried next run
         const tried = err instanceof DeliveryError ? err.tried.join(',') : '?';
+        this.failures?.cronItemFailed('followup-dispatch');
         this.logger.error(`Follow-up failed (tried: ${tried}) → appt ${appt.id}: ${errText(err)} — will retry`);
       }
     }
@@ -178,14 +186,14 @@ export class FollowupFlow {
 
     if (rating <= 3) {
       // Negative experience → ask for feedback
-      await this.sessions.advanceStep(session.phone, 'AWAIT_FEEDBACK', { rating });
+      await this.sessions.advanceStep(session, 'AWAIT_FEEDBACK', { rating });
       await this.sender.sendText(
         session.phone,
         `Thank you for the honest feedback 🙏\n\nWe're sorry your experience wasn't perfect. Please tell us what we can improve:`,
       );
     } else {
       // Positive experience → offer rebook
-      await this.sessions.advanceStep(session.phone, 'AWAIT_REBOOK', { rating });
+      await this.sessions.advanceStep(session, 'AWAIT_REBOOK', { rating });
       await this.sender.sendButtons(
         session.phone,
         TemplateBuilder.buttons(
@@ -219,7 +227,7 @@ export class FollowupFlow {
       },
     }).catch(() => {});
 
-    await this.sessions.advanceStep(session.phone, 'AWAIT_REBOOK');
+    await this.sessions.advanceStep(session, 'AWAIT_REBOOK');
 
     await this.sender.sendButtons(
       session.phone,
@@ -238,7 +246,7 @@ export class FollowupFlow {
   private async handleRebook(session: WaSession, input: string): Promise<void> {
     if (['REBOOK_YES', 'YES', '1', 'Y', 'BOOK'].includes(input)) {
       // Hand off to the booking flow
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
       await this.sender.sendText(
         session.phone,
         `Great! Let's book your next visit 🦷\n\nReply *BOOK* to start.`,
@@ -248,7 +256,7 @@ export class FollowupFlow {
         session.phone,
         `No problem! Take care, and we look forward to seeing you again 😊`,
       );
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
     }
   }
 }

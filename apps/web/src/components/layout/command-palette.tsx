@@ -2,12 +2,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
-import { LogOut, Palette, Search } from 'lucide-react';
+import { CalendarPlus, LogOut, Palette, Search } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { THEMES } from '@/lib/theme';
 import { useTheme } from '@/lib/use-theme';
 import { cn } from '@/lib/utils';
-import { NAV } from './nav-items';
+import { navFor } from './nav-items';
+import { hasPermission } from '@/lib/permissions';
+import { BOOK_NEW_HREF } from '@/lib/booking-entry';
 
 export const OPEN_COMMAND_PALETTE_EVENT = 'dentalease:open-command-palette';
 
@@ -16,7 +18,7 @@ interface Item { id: string; group: string; label: string; icon: React.ElementTy
 /** Ctrl/Cmd+K palette: go to any page, switch theme, sign out. Same destinations as the sidebar. */
 export function CommandPalette() {
   const router = useRouter();
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const { setChoice } = useTheme();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -36,11 +38,14 @@ export function CommandPalette() {
   useEffect(() => { if (open) { setQuery(''); setActive(0); } }, [open]);
 
   const items = useMemo<Item[]>(() => [
-    ...NAV.map((n): Item => ({ id: `go-${n.href}`, group: 'Go to', label: n.label, icon: n.icon, run: () => router.push(n.href) })),
+    ...(hasPermission(user?.role, 'appointments:write')
+      ? [{ id: 'book-new', group: 'Actions', label: 'New appointment', icon: CalendarPlus, run: () => router.push(BOOK_NEW_HREF) } as Item]
+      : []),
+    ...navFor(user?.role).map((n): Item => ({ id: `go-${n.href}`, group: 'Go to', label: n.label, icon: n.icon, run: () => router.push(n.href) })),
     ...THEMES.map((t): Item => ({ id: `theme-${t.id}`, group: 'Theme', label: `Theme: ${t.label}`, icon: Palette, run: () => setChoice(t.id) })),
     { id: 'theme-system', group: 'Theme', label: 'Theme: Match system', icon: Palette, run: () => setChoice('system') },
     { id: 'logout', group: 'Account', label: 'Sign out', icon: LogOut, run: () => { logout(); router.push('/login'); } },
-  ], [router, setChoice, logout]);
+  ], [router, setChoice, logout, user?.role]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

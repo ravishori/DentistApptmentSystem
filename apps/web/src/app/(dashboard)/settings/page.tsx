@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ErrorState } from '@/components/ui/error-state';
 import { describeApiError } from '@/lib/api-error';
@@ -39,6 +39,7 @@ function Section({ icon: Icon, title, children }: {
 }
 
 export default function SettingsPage() {
+  const uid = useId();
   const qc = useQueryClient();
   const { tenant } = useAuth();
   const [showApiKey, setShowApiKey] = useState(false);
@@ -150,46 +151,52 @@ export default function SettingsPage() {
           <form onSubmit={handleProfileSave} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <label className="label">Clinic Name</label>
+                <label className="label" htmlFor={`${uid}-clinic`}>Clinic Name</label>
                 <Input
+                  id={`${uid}-clinic`}
                   value={profile_?.clinicName ?? ''}
                   onChange={(e) => setField(setProfile, 'clinicName', e.target.value)}
                 />
               </div>
               <div>
-                <label className="label">Phone</label>
+                <label className="label" htmlFor={`${uid}-phone`}>Phone</label>
                 <Input
+                  id={`${uid}-phone`}
                   value={profile_?.phone ?? ''}
                   onChange={(e) => setField(setProfile, 'phone', e.target.value)}
                   type="tel"
                 />
               </div>
               <div>
-                <label className="label">Email</label>
+                <label className="label" htmlFor={`${uid}-email`}>Email</label>
                 <Input
+                  id={`${uid}-email`}
                   value={profile_?.email ?? ''}
                   onChange={(e) => setField(setProfile, 'email', e.target.value)}
                   type="email"
                 />
               </div>
               <div>
-                <label className="label">City</label>
+                <label className="label" htmlFor={`${uid}-city`}>City</label>
                 <Input
+                  id={`${uid}-city`}
                   value={profile_?.city ?? ''}
                   onChange={(e) => setField(setProfile, 'city', e.target.value)}
                 />
               </div>
               <div>
-                <label className="label">GST Number</label>
+                <label className="label" htmlFor={`${uid}-gst`}>GST Number</label>
                 <Input
+                  id={`${uid}-gst`}
                   value={profile_?.gstNumber ?? ''}
                   onChange={(e) => setField(setProfile, 'gstNumber', e.target.value)}
                   placeholder="27AAAAA0000A1Z5"
                 />
               </div>
               <div className="col-span-2">
-                <label className="label">Address</label>
+                <label className="label" htmlFor={`${uid}-address`}>Address</label>
                 <Input
+                  id={`${uid}-address`}
                   value={profile_?.address ?? ''}
                   onChange={(e) => setField(setProfile, 'address', e.target.value)}
                 />
@@ -213,8 +220,9 @@ export default function SettingsPage() {
                 { key: 'breakEnd', label: 'Break End', default: '14:00' },
               ].map(({ key, label, default: def }) => (
                 <div key={key}>
-                  <label className="label">{label}</label>
+                  <label className="label" htmlFor={`${uid}-${key}`}>{label}</label>
                   <Input
+                    id={`${uid}-${key}`}
                     type="time"
                     value={hours_?.[key] ?? def}
                     onChange={(e) => setHours((h: any) => ({ ...(h ?? hours_), [key]: e.target.value }))}
@@ -222,8 +230,9 @@ export default function SettingsPage() {
                 </div>
               ))}
               <div>
-                <label className="label">Slot Duration</label>
+                <label className="label" htmlFor={`${uid}-slot`}>Slot Duration</label>
                 <select
+                  id={`${uid}-slot`}
                   className="input-base w-full"
                   value={hours_?.slotDuration ?? 30}
                   onChange={(e) => setHours((h: any) => ({ ...(h ?? hours_), slotDuration: parseInt(e.target.value, 10) }))}
@@ -235,8 +244,8 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            <div>
-              <label className="label mb-2">Working Days</label>
+            <div role="group" aria-labelledby={`${uid}-days`}>
+              <span className="label mb-2" id={`${uid}-days`}>Working Days</span>
               <div className="flex flex-wrap gap-2">
                 {DAYS.map((day) => {
                   const active = hours_?.workingDays?.includes(day) ?? ['monday','tuesday','wednesday','thursday','friday'].includes(day);
@@ -244,6 +253,8 @@ export default function SettingsPage() {
                     <button
                       key={day}
                       type="button"
+                      aria-pressed={active}
+                      aria-label={day.charAt(0).toUpperCase() + day.slice(1)}
                       onClick={() => {
                         const current: string[] = hours_?.workingDays ?? DAYS.slice(0, 5);
                         const next = active
@@ -275,8 +286,9 @@ export default function SettingsPage() {
         <Section icon={MessageCircle} title="WhatsApp Configuration">
           <form onSubmit={handleWhatsappSave} className="space-y-3">
             <div>
-              <label className="label">WhatsApp Business Number</label>
+              <label className="label" htmlFor={`${uid}-wa-number`}>WhatsApp Business Number</label>
               <Input
+                id={`${uid}-wa-number`}
                 type="tel"
                 value={whatsapp_?.number}
                 onChange={(e) => setWhatsapp((w: any) => ({ ...(w ?? whatsapp_), number: e.target.value }))}
@@ -284,14 +296,15 @@ export default function SettingsPage() {
               />
             </div>
             <div>
-              <label className="label">Twilio Auth Token</label>
+              <label className="label" htmlFor={`${uid}-wa-token`}>Twilio Auth Token</label>
               <Input
+                id={`${uid}-wa-token`}
                 type={showApiKey ? 'text' : 'password'}
                 value={whatsapp_?.apiKey}
                 onChange={(e) => setWhatsapp((w: any) => ({ ...(w ?? whatsapp_), apiKey: e.target.value }))}
                 placeholder="Leave blank to keep existing"
                 iconRight={
-                  <button type="button" onClick={() => setShowApiKey(!showApiKey)} className="p-0.5">
+                  <button type="button" onClick={() => setShowApiKey(!showApiKey)} className="p-0.5" aria-label={showApiKey ? 'Hide token' : 'Show token'} aria-pressed={showApiKey}>
                     {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 }

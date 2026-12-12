@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ErrorState } from '@/components/ui/error-state';
 import { StaleNotice } from '@/components/ui/query-boundary';
 import { isStale } from '@/lib/query-state';
-import { analyticsApi, appointmentsApi } from '@/lib/api';
+import { analyticsApi } from '@/lib/api';
 import { RevenueTrendCard, useRevenueAccess } from '@/components/analytics/RevenueTrendCard';
 import { Header } from '@/components/layout/header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,10 +11,10 @@ import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  Tooltip, ResponsiveContainer,
   AreaChart, Area, CartesianGrid, PieChart, Pie, Cell, Legend,
 } from 'recharts';
-import { chartColor, CHART_AXIS, CHART_TOOLTIP_STYLE, legendLabel } from '@/lib/chart-theme';
+import { chartColor, CHART_TOOLTIP_STYLE, legendLabel } from '@/lib/chart-theme';
 import {
   Calendar, Users, DollarSign, AlertCircle, TrendingUp,
   TrendingDown, ArrowRight, Clock, CheckCircle2, Plus,
@@ -22,6 +22,12 @@ import {
 import { format } from 'date-fns';
 import { formatCurrency, formatDate, formatDentist } from '@/lib/utils';
 import Link from 'next/link';
+import { useAuth } from '@/lib/auth';
+import { useSessionScope } from '@/lib/session-scope';
+import { hasPermission } from '@/lib/permissions';
+import { BOOK_NEW_HREF } from '@/lib/booking-entry';
+import { AppointmentsChart } from '@/components/dashboard/appointments-chart';
+import { TodaySchedule } from '@/components/dashboard/today-schedule';
 
 // ── KPI Card ──────────────────────────────────────────────────────────────────
 function KpiCard({
@@ -56,38 +62,17 @@ function KpiCard({
   );
 }
 
-// ── Appointment row ───────────────────────────────────────────────────────────
-function ApptRow({ appt }: { appt: any }) {
-  return (
-    <div className="flex items-center gap-3 py-2.5 px-5 hover:bg-slate-50/80 transition-colors border-b border-slate-100 last:border-0">
-      <div className="w-14 shrink-0 text-center">
-        <p className="text-sm font-semibold text-slate-800">{appt.startTime?.slice(0, 5)}</p>
-        <p className="text-[10px] text-slate-400 mt-0.5">{appt.endTime?.slice(0, 5)}</p>
-      </div>
-      <div className="w-1 h-8 rounded-full bg-blue-200 shrink-0" />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold text-slate-900 truncate">{appt.patient?.fullName}</p>
-        <p className="text-xs text-slate-500 mt-0.5">
-          {appt.type?.replace(/_/g, ' ')} · {formatDentist(appt.dentist?.fullName)}
-        </p>
-      </div>
-      <StatusBadge status={appt.status} className="shrink-0" />
-    </div>
-  );
-}
-
 const PROCEDURE_COLORS = [chartColor(1), chartColor(2), chartColor(3), chartColor(4), chartColor(5)];
 
 export default function DashboardPage() {
+  const { user } = useAuth();
+  const scope = useSessionScope();
+  const canBook = hasPermission(user?.role, 'appointments:write');
   const today = format(new Date(), 'EEEE, d MMMM yyyy');
 
   const { data: stats, isLoading: statsLoading, isError: statsError, error: statsErr, refetch: refetchStats, isFetching: statsFetching } = useQuery({
-    queryKey: ['dashboard-stats'],
+    queryKey: ['dashboard-stats', scope],
     queryFn:  analyticsApi.dashboard,
-  });
-  const { data: apptChart } = useQuery({
-    queryKey: ['appt-chart'],
-    queryFn:  () => analyticsApi.appointmentChart(14),
   });
   // Revenue Trend is optional + private: hidden unless the user is authorised AND opted in (see Reports & Analytics)
   const { data: revenueAccess } = useRevenueAccess();
@@ -98,14 +83,10 @@ export default function DashboardPage() {
   const statsFailed = statsError && stats === undefined;
   const statsStale = isStale({ isError: statsError, data: stats });
   const DASH = '—';
-  const showRevenueTrend = !!revenueAccess?.canView && !!revenueAccess?.showOnDashboard;
+  const showRevenueTrend = !!revenueAccess?.canViewClinicWide && !!revenueAccess?.showOnDashboard;
   const { data: procedures } = useQuery({
-    queryKey: ['top-procedures'],
+    queryKey: ['top-procedures', scope],
     queryFn:  analyticsApi.topProcedures,
-  });
-  const { data: todaySchedule } = useQuery({
-    queryKey: ['today-schedule'],
-    queryFn:  () => appointmentsApi.list({ date: format(new Date(), 'yyyy-MM-dd'), limit: 8 }),
   });
 
   return (
@@ -113,14 +94,14 @@ export default function DashboardPage() {
       <Header
         title="Dashboard"
         subtitle={today}
-        actions={
+        actions={canBook ? (
           <Button size="sm" asChild>
-            <Link href="/appointments">
+            <Link href={BOOK_NEW_HREF}>
               <Plus className="w-3.5 h-3.5" />
               New Appointment
             </Link>
           </Button>
-        }
+        ) : undefined}
       />
 
       <div className="page-content">
@@ -204,49 +185,11 @@ export default function DashboardPage() {
 
         {/* ── Appointments bar chart + today schedule ───────────────────── */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-          {/* Bar chart */}
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle>Appointments</CardTitle>
-                <span className="text-xs text-slate-400">Last 14 days</span>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <ResponsiveContainer width="100%" height={180}>
-                <BarChart data={apptChart ?? []} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
-                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: CHART_AXIS }} axisLine={false} tickLine={false}
-                    tickFormatter={(v) => format(new Date(v), 'dd/MM')} />
-                  <YAxis tick={{ fontSize: 11, fill: CHART_AXIS }} axisLine={false} tickLine={false} />
-                  <Tooltip contentStyle={CHART_TOOLTIP_STYLE}
-                    labelFormatter={(v) => format(new Date(v), 'd MMM')} />
-                  <Bar dataKey="count" fill={chartColor(1)} radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </CardContent>
-          </Card>
+          {/* 14-day appointments: personal for a dentist, clinic-wide otherwise */}
+          <AppointmentsChart />
 
-          {/* Today's schedule */}
-          <Card className="xl:col-span-2">
-            <div className="flex items-center justify-between p-5 pb-0">
-              <CardTitle>Today&apos;s Schedule</CardTitle>
-              <Button variant="ghost" size="sm" asChild>
-                <Link href="/appointments" className="text-blue-600 text-xs font-medium">
-                  View all <ArrowRight className="w-3 h-3" />
-                </Link>
-              </Button>
-            </div>
-            <div className="mt-3">
-              {todaySchedule?.items?.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-10 text-slate-400">
-                  <CheckCircle2 className="w-10 h-10 mb-2 text-slate-200" />
-                  <p className="text-sm">No appointments today</p>
-                </div>
-              ) : (
-                todaySchedule?.items?.map((a: any) => <ApptRow key={a.id} appt={a} />)
-              )}
-            </div>
-          </Card>
+          {/* Today's schedule: "My Schedule" for a dentist, clinic-wide for everyone else */}
+          <TodaySchedule />
         </div>
       </div>
     </div>

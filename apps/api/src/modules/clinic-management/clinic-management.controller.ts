@@ -14,9 +14,11 @@ import {
   GenerateSlotsDto, AvailabilityQueryDto,
   BookAppointmentDto,
 } from './dto/clinic-management.dto';
-import { ClinicId, UserId } from '../../common/decorators/current-user.decorator';
+import { ClinicId, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
+import { AuthenticatedUser } from '../../common/types/request.types';
 
 @ApiTags('Clinic Management')
 @ApiBearerAuth()
@@ -31,6 +33,7 @@ export class ClinicManagementController {
   // ── Chairs ────────────────────────────────────────────────────────────────
 
   @Get('chairs')
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: 'List all chairs in the clinic' })
   listChairs(
     @ClinicId() clinicId: string,
@@ -69,25 +72,29 @@ export class ClinicManagementController {
   }
 
   @Get('chairs/utilization')
-  @ApiOperation({ summary: 'Chair utilization for a specific date' })
+  @RequirePermission('appointments:read')
+  @ApiOperation({ summary: 'Chair utilization for a specific date (dentists see patient identity on their own appointments only)' })
   chairUtilization(
     @ClinicId() clinicId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Query('date') date: string,
   ) {
-    return this.chairs.utilization(clinicId, date ?? new Date().toISOString().split('T')[0]);
+    return this.chairs.utilization(clinicId, date ?? new Date().toISOString().split('T')[0], user);
   }
 
   // ── Doctors ───────────────────────────────────────────────────────────────
 
   @Get('doctors')
-  @ApiOperation({ summary: 'List all active dentists with their availability rules' })
-  getDoctors(@ClinicId() clinicId: string) {
-    return this.availability.getDoctors(clinicId);
+  @RequirePermission('appointments:read')
+  @ApiOperation({ summary: 'List all active dentists with their availability rules (email/phone: administrators only)' })
+  getDoctors(@ClinicId() clinicId: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.availability.getDoctors(clinicId, user);
   }
 
   // ── Availability rules ────────────────────────────────────────────────────
 
   @Get('availability')
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: 'List availability rules (optionally filtered by dentist)' })
   listAvailabilities(
     @ClinicId() clinicId: string,
@@ -100,8 +107,8 @@ export class ClinicManagementController {
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard) @Roles('clinic_admin', 'dentist', 'super_admin')
   @ApiOperation({ summary: 'Create a recurring availability rule for a dentist' })
-  createAvailability(@ClinicId() clinicId: string, @Body() dto: CreateAvailabilityDto) {
-    return this.availability.createAvailability(clinicId, dto);
+  createAvailability(@ClinicId() clinicId: string, @CurrentUser() user: AuthenticatedUser, @Body() dto: CreateAvailabilityDto) {
+    return this.availability.createAvailability(clinicId, dto, user);
   }
 
   @Patch('availability/:id')
@@ -109,10 +116,11 @@ export class ClinicManagementController {
   @ApiOperation({ summary: 'Update an availability rule' })
   updateAvailability(
     @ClinicId() clinicId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAvailabilityDto,
   ) {
-    return this.availability.updateAvailability(clinicId, id, dto);
+    return this.availability.updateAvailability(clinicId, id, dto, user);
   }
 
   @Delete('availability/:id')
@@ -120,9 +128,10 @@ export class ClinicManagementController {
   @ApiOperation({ summary: 'Deactivate an availability rule' })
   deleteAvailability(
     @ClinicId() clinicId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.availability.deleteAvailability(clinicId, id);
+    return this.availability.deleteAvailability(clinicId, id, user);
   }
 
   // ── Schedule overrides ────────────────────────────────────────────────────
@@ -131,30 +140,34 @@ export class ClinicManagementController {
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard) @Roles('clinic_admin', 'dentist', 'super_admin')
   @ApiOperation({ summary: 'Create/upsert a one-off schedule override (leave, holiday, etc.)' })
-  createOverride(@ClinicId() clinicId: string, @Body() dto: CreateScheduleOverrideDto) {
-    return this.availability.createOverride(clinicId, dto);
+  createOverride(@ClinicId() clinicId: string, @CurrentUser() user: AuthenticatedUser, @Body() dto: CreateScheduleOverrideDto) {
+    return this.availability.createOverride(clinicId, dto, user);
   }
 
   @Get('schedule-overrides')
-  @ApiOperation({ summary: 'List schedule overrides for a dentist in a date range' })
+  @UseGuards(RolesGuard) @Roles('clinic_admin', 'dentist', 'super_admin')   // receptionists have no override access (R2-01)
+  @RequirePermission('appointments:read')
+  @ApiOperation({ summary: 'List schedule overrides for a dentist in a date range (a dentist: own only)' })
   listOverrides(
     @ClinicId() clinicId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Query('dentistId') dentistId: string,
     @Query('from') from: string,
     @Query('to') to: string,
   ) {
-    return this.availability.listOverrides(clinicId, dentistId, from, to);
+    return this.availability.listOverrides(clinicId, dentistId, from, to, user);
   }
 
   // ── Availability view ─────────────────────────────────────────────────────
 
   @Get('availability/check')
+  @RequirePermission('appointments:read')
   @ApiOperation({
     summary: 'Get per-doctor availability grid for a date range',
     description: 'Returns each doctor\'s working/leave status and booked slots per day',
   })
-  checkAvailability(@ClinicId() clinicId: string, @Query() query: AvailabilityQueryDto) {
-    return this.availability.getAvailability(clinicId, query);
+  checkAvailability(@ClinicId() clinicId: string, @CurrentUser() user: AuthenticatedUser, @Query() query: AvailabilityQueryDto) {
+    return this.availability.getAvailability(clinicId, query, user);
   }
 
   // ── Slot generation ───────────────────────────────────────────────────────
@@ -168,6 +181,7 @@ export class ClinicManagementController {
   }
 
   @Get('slots/free')
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: 'Get free (unbooked) slots for a dentist on a specific date' })
   getFreeSlots(
     @ClinicId() clinicId: string,
@@ -180,9 +194,10 @@ export class ClinicManagementController {
   // ── Day schedule ──────────────────────────────────────────────────────────
 
   @Get('schedule/day')
-  @ApiOperation({ summary: 'Full day schedule grouped by dentist AND by chair' })
-  getDaySchedule(@ClinicId() clinicId: string, @Query('date') date: string) {
-    return this.scheduling.getDaySchedule(clinicId, date ?? new Date().toISOString().split('T')[0]);
+  @RequirePermission('appointments:read')
+  @ApiOperation({ summary: 'Full day schedule grouped by dentist AND by chair (dentists see patient identity on their own appointments only)' })
+  getDaySchedule(@ClinicId() clinicId: string, @CurrentUser() user: AuthenticatedUser, @Query('date') date: string) {
+    return this.scheduling.getDaySchedule(clinicId, date ?? new Date().toISOString().split('T')[0], user);
   }
 
   // ── Book appointment ──────────────────────────────────────────────────────
@@ -190,10 +205,11 @@ export class ClinicManagementController {
   @Post('appointments')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard) @Roles('clinic_admin', 'receptionist', 'super_admin', 'dentist')
-  @ApiOperation({ summary: 'Book an appointment with double-booking prevention and auto chair assignment' })
+  @RequirePermission('appointments:write')   // same permission as POST /appointments (D2); the Roles list above stays as defence in depth
+  @ApiOperation({ summary: 'Book an appointment into an existing free slot (atomic slot claim, dentist/patient overlap checks, auto chair assignment)' })
   bookAppointment(
     @ClinicId() clinicId: string,
-    @UserId() userId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Body() dto: BookAppointmentDto,
   ) {
     return this.scheduling.bookAppointment({
@@ -205,7 +221,7 @@ export class ClinicManagementController {
       endTime:         dto.endTime,
       preferChairId:   dto.chairId,
       type:            dto.type,
-      bookedByUserId:  userId,
+      actor:           user,
     });
   }
 }

@@ -2,20 +2,26 @@
 import React, { useState } from 'react';
 import { PatientDocument, DOC_TYPE_META, formatBytes, isImage, isPdf } from './types';
 import { documentsApi } from '@/lib/api';
+import { parseApiError } from '@/lib/api-error';
 
 interface Props {
   doc:       PatientDocument;
   onDeleted: (id: string) => void;
   onUpdated: (doc: PatientDocument) => void;
+  /** patients:write holders (documents:write) only; otherwise Edit/Delete are not offered (the API would refuse them). */
+  canWrite?: boolean;
+  /** O-8 D4: the signed link failed to load (it is a short-lived bearer URL): ask the gallery for fresh links. */
+  onUrlFailed?: () => void;
 }
 
-export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
+export function DocumentCard({ doc, onDeleted, onUpdated, canWrite = true, onUrlFailed }: Props) {
   const [showPreview, setShowPreview] = useState(false);
   const [editing,     setEditing]     = useState(false);
   const [tagInput,    setTagInput]    = useState(doc.tags.join(', '));
   const [descInput,   setDescInput]   = useState(doc.description ?? '');
   const [saving,      setSaving]      = useState(false);
   const [deleting,    setDeleting]    = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const meta    = DOC_TYPE_META[doc.type];
   const image   = isImage(doc.mimeType);
@@ -24,6 +30,7 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
 
   const handleSave = async () => {
     setSaving(true);
+    setActionError('');
     try {
       const updated = await documentsApi.update(doc.patientId ?? '', doc.id, {
         description: descInput || undefined,
@@ -31,6 +38,8 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
       });
       onUpdated({ ...doc, ...updated });
       setEditing(false);
+    } catch (err) {
+      setActionError(parseApiError(err).message);
     } finally {
       setSaving(false);
     }
@@ -39,9 +48,12 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
   const handleDelete = async () => {
     if (!confirm(`Delete "${doc.fileName}"?`)) return;
     setDeleting(true);
+    setActionError('');
     try {
       await documentsApi.remove(doc.patientId ?? '', doc.id);
       onDeleted(doc.id);
+    } catch (err) {
+      setActionError(parseApiError(err).message);
     } finally {
       setDeleting(false);
     }
@@ -60,7 +72,7 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
               src={doc.url}
               alt={doc.fileName}
               className="w-full h-full object-cover"
-              onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
+              onError={e => { (e.target as HTMLImageElement).style.display = 'none'; onUrlFailed?.(); }}
             />
           ) : (
             <span className="text-5xl">{meta.icon}</span>
@@ -121,6 +133,8 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
           )}
         </div>
 
+        {actionError && <p role="alert" className="px-3 pb-2 text-xs text-red-600">{actionError}</p>}
+
         {/* Actions */}
         <div className="flex items-center border-t border-slate-100 divide-x divide-slate-100">
           <a
@@ -135,7 +149,9 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
             </svg>
             Download
           </a>
-          <button
+          {canWrite && <button
+            type="button"
+            aria-label={`Edit ${doc.fileName}`}
             onClick={() => setEditing(true)}
             className="flex-1 flex items-center justify-center gap-1 py-2 text-xs text-slate-500 hover:text-slate-700 hover:bg-slate-50 transition-colors"
           >
@@ -144,8 +160,10 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
                 d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
             </svg>
             Edit
-          </button>
-          <button
+          </button>}
+          {canWrite && <button
+            type="button"
+            aria-label={`Delete ${doc.fileName}`}
             onClick={handleDelete}
             disabled={deleting}
             className="flex-1 flex items-center justify-center gap-1 py-2 text-xs text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-40"
@@ -155,7 +173,7 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
                 d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
             {deleting ? '…' : 'Delete'}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -204,6 +222,7 @@ export function DocumentCard({ doc, onDeleted, onUpdated }: Props) {
               <button onClick={() => setEditing(false)} className="text-slate-400 hover:text-slate-600 text-xl">×</button>
             </div>
             <div className="px-6 py-4 space-y-4">
+              {actionError && <p role="alert" className="text-sm text-red-600">{actionError}</p>}
               <div>
                 <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide block mb-1">Description</label>
                 <input

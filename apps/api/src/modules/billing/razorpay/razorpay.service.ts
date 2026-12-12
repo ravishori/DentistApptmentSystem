@@ -27,7 +27,8 @@ import Razorpay from 'razorpay';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CreatePaymentLinkDto } from '../dto/payment-link.dto';
-import { PaymentMethod, Prisma } from '@prisma/client';
+import { PaymentMethod } from '@prisma/client';
+import { BillingLedgerService } from '../billing-ledger.service';
 
 /** Constant-time hex comparison that never throws on malformed or differently-sized input. */
 function safeEqualHex(expectedHex: string, actualHex: string | undefined): boolean {
@@ -49,6 +50,7 @@ export class RazorpayService {
     private readonly prisma:  PrismaService,
     private readonly config:  ConfigService,
     private readonly emitter: EventEmitter2,
+    private readonly ledger:  BillingLedgerService,
   ) {
     this.rzp = new Razorpay({
       key_id:     config.get<string>('razorpay.keyId'),
@@ -78,8 +80,9 @@ export class RazorpayService {
 
     await this.prisma.invoice.update({
       where: { id: invoiceId },
-      data:  { razorpayOrderId: order.id, ...(invoice.status === 'draft' && { status: 'sent' as const }) },
+      data:  { razorpayOrderId: order.id },
     });
+    await this.markSentIfDraft(clinicId, invoiceId);
 
     this.logger.log(`Order created: ${order.id} for invoice ${invoice.invoiceNumber}`);
 
@@ -134,10 +137,10 @@ export class RazorpayService {
     await this.prisma.invoice.update({
       where: { id: invoiceId },
       data: {
-        ...(invoice.status === 'draft' && { status: 'sent' as const }),
         razorpayOrderId:     link.id,   // payment-link id; short_url is returned/emitted, not persisted (no column)
       },
     });
+    await this.markSentIfDraft(clinicId, invoiceId);
 
     // Fire event — WhatsApp service picks this up
     this.emitter.emit('invoice.sent', {
@@ -250,85 +253,44 @@ export class RazorpayService {
     method:            string;
     isPartial?:        boolean;
   }) {
-    // Idempotency: bail out if this payment was already recorded
-    const existing = await this.prisma.payment.findFirst({
-      where: { razorpayPaymentId: params.razorpayPaymentId },
+    // Idempotency, tenant check, locking, overpayment / cancelled-invoice reconciliation and the invoice + patient update
+    // are all owned by BillingLedgerService (one transaction, invoice row locked).
+    const r = await this.ledger.recordPayment({
+      clinicId:          params.clinicId,
+      invoiceId:         params.invoiceId,
+      source:            'gateway',
+      amount:            params.amountPaid,
+      method:            toPaymentMethod(params.method),
+      razorpayOrderId:   params.razorpayOrderId,
+      razorpayPaymentId: params.razorpayPaymentId,
+      razorpaySignature: params.razorpaySignature,
     });
-    if (existing) {
+
+    if (r.outcome === 'duplicate') {
       this.logger.warn(`Duplicate webhook ignored: ${params.razorpayPaymentId}`);
-      return existing;
+      return r.payment;
+    }
+    if (r.outcome === 'ignored') return null;
+    if (r.outcome === 'reconciliation') {
+      // Money was captured but not applied to the invoice: surface it, do NOT emit payment.success (no receipt / no state change).
+      this.logger.error(`Captured payment ${params.razorpayPaymentId} on invoice ${params.invoiceId} needs manual reconciliation (${r.reason})`);
+      this.emitter.emit('payment.reconciliation_required', {
+        clinicId: params.clinicId, invoiceId: params.invoiceId, patientId: r.patientId,
+        amountPaid: params.amountPaid, razorpayPaymentId: params.razorpayPaymentId, reason: r.reason,
+      });
+      return r.payment;
     }
 
-    const invoice = await this.prisma.invoice.findUniqueOrThrow({
-      where: { id: params.invoiceId },
-    });
-    if (invoice.clinicId !== params.clinicId) {
-      this.logger.error(`Tenant mismatch recording payment ${params.razorpayPaymentId}; ignored`);
-      return null;
-    }
-    params = { ...params, patientId: invoice.patientId };
-
-    const newPaid    = Number(invoice.paidAmount) + params.amountPaid;
-    const newBalance = Math.max(0, Number(invoice.totalAmount) - newPaid);
-    const newStatus  = newBalance === 0 ? 'paid' : 'partially_paid';
-
-    let payment;
-    try {
-    [payment] = await this.prisma.$transaction([
-      this.prisma.payment.create({
-        data: {
-          clinicId:          params.clinicId,
-          invoiceId:         params.invoiceId,
-          patientId:         params.patientId,
-          amount:            params.amountPaid,
-          method:            toPaymentMethod(params.method),
-          status:            'success',
-          razorpayOrderId:   params.razorpayOrderId,
-          razorpayPaymentId: params.razorpayPaymentId,
-          razorpaySignature: params.razorpaySignature,
-          paidAt:            new Date(),
-        },
-      }),
-
-      this.prisma.invoice.update({
-        where: { id: params.invoiceId },
-        data: {
-          paidAmount:    newPaid,
-          balanceAmount: newBalance,
-          status:        newStatus,
-          paidAt:        newStatus === 'paid' ? new Date() : undefined,
-        },
-      }),
-
-      this.prisma.patient.update({
-        where: { id: params.patientId },
-        data:  { outstandingBalance: { decrement: params.amountPaid } },
-      }),
-    ]);
-    } catch (err) {
-      // Concurrent delivery of the same payment: razorpay_payment_id is UNIQUE, so the loser is a replay
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        this.logger.warn(`Duplicate payment ignored: ${params.razorpayPaymentId}`);
-        return null;
-      }
-      throw err;
-    }
-
-    this.logger.log(
-      `Payment recorded: ₹${params.amountPaid} on invoice ${params.invoiceId} → ${newStatus}`,
-    );
-
-    // Fire events for downstream listeners (WhatsApp, notifications)
+    this.logger.log(`Payment recorded: ₹${params.amountPaid} on invoice ${params.invoiceId} → ${r.status}`);
     this.emitter.emit('payment.success', {
       clinicId:          params.clinicId,
       invoiceId:         params.invoiceId,
-      patientId:         params.patientId,
+      patientId:         r.patientId,
       amountPaid:        params.amountPaid,
       razorpayPaymentId: params.razorpayPaymentId,
-      isFullPayment:     newStatus === 'paid',
+      isFullPayment:     r.status === 'paid',
     });
-
-    return payment;
+    return r.payment;
   }
 
   // ── 6. Refund recording ───────────────────────────────────────────────────
@@ -340,83 +302,23 @@ export class RazorpayService {
     amountRefunded:  number;
     speed:           string;
   }) {
-    // Find the original payment
-    const originalPayment = await this.prisma.payment.findFirst({
-      where: { razorpayPaymentId: params.razorpayPaymentId },
+    const r = await this.ledger.recordRefund({
+      clinicId: params.clinicId, razorpayRefundId: params.razorpayRefundId,
+      razorpayPaymentId: params.razorpayPaymentId, amountRefunded: params.amountRefunded,
     });
-    if (!originalPayment) {
-      this.logger.warn(`Refund for unknown payment: ${params.razorpayPaymentId}`);
+    if (r.outcome === 'rejected') {
+      this.logger.error(`Refund ${params.razorpayRefundId} not recorded (${r.reason}); needs manual review`);
       return;
     }
-
-    if (params.amountRefunded <= 0 || params.amountRefunded > Number(originalPayment.amount)) {
-      this.logger.error(`Refund ${params.razorpayRefundId} amount invalid vs payment; needs manual review`);
-      return;
-    }
-
-    // Idempotency check
-    const existingRefund = await this.prisma.payment.findFirst({
-      where: { razorpayPaymentId: params.razorpayRefundId },
-    });
-    if (existingRefund) return;
-
-    const invoice = await this.prisma.invoice.findUnique({
-      where: { id: originalPayment.invoiceId },
-    });
-    if (!invoice) return;
-
-    const newPaid    = Math.max(0, Number(invoice.paidAmount) - params.amountRefunded);
-    const newBalance = Number(invoice.totalAmount) - newPaid;
-
-    try {
-      await this.prisma.$transaction([
-        this.prisma.payment.create({
-          data: {
-            clinicId:          params.clinicId,
-            invoiceId:         originalPayment.invoiceId,
-            patientId:         originalPayment.patientId,
-            amount:            -params.amountRefunded,   // negative = refund
-            method:            'razorpay',
-            status:            'refunded',
-            razorpayOrderId:   originalPayment.razorpayOrderId,
-            razorpayPaymentId: params.razorpayRefundId,
-            paidAt:            new Date(),
-          },
-        }),
-
-        this.prisma.invoice.update({
-          where: { id: originalPayment.invoiceId },
-          data: {
-            paidAmount:    newPaid,
-            balanceAmount: newBalance,
-            status:        newPaid === 0 ? 'refunded' : 'partially_paid',
-          },
-        }),
-
-        ...(originalPayment.patientId
-          ? [this.prisma.patient.update({
-              where: { id: originalPayment.patientId },
-              data:  { outstandingBalance: { increment: params.amountRefunded } },
-            })]
-          : []),
-      ]);
-    } catch (err) {
-      // Concurrent delivery of the same refund id: refund payment id is UNIQUE, so the loser is a replay
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        this.logger.warn(`Duplicate refund ignored: ${params.razorpayRefundId}`);
-        return;
-      }
-      throw err;
-    }
+    if (r.outcome === 'duplicate') { this.logger.warn(`Duplicate refund ignored: ${params.razorpayRefundId}`); return; }
 
     this.emitter.emit('payment.refunded', {
       clinicId:        params.clinicId,
-      invoiceId:       originalPayment.invoiceId,
-      patientId:       originalPayment.patientId,
+      invoiceId:       r.invoiceId,
+      patientId:       r.patientId,
       amountRefunded:  params.amountRefunded,
     });
-
-    this.logger.log(`Refund recorded: ₹${params.amountRefunded} for ${params.razorpayPaymentId}`);
+    this.logger.log(`Refund recorded: ₹${params.amountRefunded} for ${params.razorpayPaymentId}${r.outcome === 'reconciliation' ? ' (flagged for reconciliation)' : ''}`);
   }
 
   // ── 7. Public checkout resolve (no JWT required) ─────────────────────────
@@ -467,8 +369,13 @@ export class RazorpayService {
     return invoice;
   }
 
+  /** draft -> sent only if STILL draft: a concurrent cancel must never be overwritten by a stale read. */
+  private async markSentIfDraft(clinicId: string, invoiceId: string) {
+    await this.prisma.invoice.updateMany({ where: { id: invoiceId, clinicId, status: 'draft' }, data: { status: 'sent' } });
+  }
+
   private assertPayable(invoice: any) {
-    if (['paid', 'cancelled'].includes(invoice.status)) {
+    if (['paid', 'cancelled', 'refunded'].includes(invoice.status)) {
       throw new BadRequestException(
         `Invoice ${invoice.invoiceNumber} is already ${invoice.status}`,
       );

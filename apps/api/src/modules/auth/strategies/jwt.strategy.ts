@@ -56,6 +56,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Account not found or deactivated');
     }
 
+    // S1-A: the clinic the token claims must be the clinic the user belongs to NOW. A mismatch (moved or re-assigned user, a token
+    // minted for another context, or a token without the claim) is refused; the tenant is never taken from the token alone.
+    if (!payload.clinicId || payload.clinicId !== user.clinicId) {
+      throw new UnauthorizedException('Session invalid for this clinic — please log in again');
+    }
+
     return {
       id:         user.id,
       email:      user.email,

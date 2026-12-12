@@ -1,7 +1,8 @@
 import {
   Controller, Get, Post, Param, Body, Query,
-  ParseUUIDPipe, HttpCode, HttpStatus, Res, BadRequestException,
+  ParseUUIDPipe, HttpCode, HttpStatus, Res, BadRequestException, UseGuards,
 } from '@nestjs/common';
+import { TwilioSignatureGuard } from './webhook/twilio-signature.guard';
 import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiQuery } from '@nestjs/swagger';
@@ -52,7 +53,8 @@ export class WhatsappController {
   // @Body() will be the parsed form fields.
 
   @Post('webhook/:clinicId')
-  @Public()
+  @Public()                      // no JWT: authenticity is the Twilio signature (SEC-01), checked before the handler runs
+  @UseGuards(TwilioSignatureGuard)
   @HttpCode(HttpStatus.OK)       // Twilio expects 200 or retries
   @ApiOperation({ summary: 'Inbound WhatsApp messages from Twilio' })
   async receiveWebhook(
@@ -70,6 +72,7 @@ export class WhatsappController {
   // ── Conversations ─────────────────────────────────────────────────────────
 
   @Get('conversations')
+  @RequirePermission('whatsapp:read')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List WhatsApp conversations' })
   getConversations(
@@ -81,6 +84,7 @@ export class WhatsappController {
   }
 
   @Get('conversations/:id/messages')
+  @RequirePermission('whatsapp:read')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get messages in a conversation' })
   getMessages(

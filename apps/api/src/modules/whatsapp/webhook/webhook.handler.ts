@@ -75,6 +75,9 @@ export class WebhookHandler {
       return;
     }
 
+    // WP-TEN-2: no clinic context (or a malformed one) means nothing is persisted, read or sent.
+    this.sessions.assertScope({ phone, clinicId });
+
     // The message text is free-form patient input (names, symptoms): log its size and the button id only.
     this.logger.log(`Inbound WA → ${maskPhone(phone)} | bodyLength=${body.length} | button="${buttonId ?? ''}"`);
 
@@ -168,11 +171,13 @@ export class WebhookHandler {
   }
 
   private async sendPaymentLink(phone: string, clinicId: string): Promise<void> {
-    const patient = await this.prisma.patient.findFirst({ where: { clinicId, phone } });
-    if (!patient) {
-      await this.sender.sendText(phone, '⚠️ Patient record not found. Please call us.');
+    // O-8: a phone number can be shared inside a clinic (family). Never guess whose balance to disclose: more than one match is refused.
+    const matches = await this.prisma.patient.findMany({ where: { clinicId, phone }, take: 2 });
+    if (matches.length !== 1) {
+      await this.sender.sendText(phone, '⚠️ We could not match your record automatically. Please call us.');
       return;
     }
+    const patient = matches[0];
 
     const invoice = await this.prisma.invoice.findFirst({
       where:   { clinicId, patientId: patient.id, status: { in: ['draft', 'sent', 'partially_paid'] } },
@@ -276,7 +281,7 @@ export class WebhookHandler {
       where: { clinicId, phone },
       data:  { waOptIn: false },
     });
-    await this.sessions.end(phone);
+    await this.sessions.end({ phone, clinicId });
     await this.sender.sendText(
       phone,
       `You have been unsubscribed from WhatsApp notifications. Reply *START* anytime to re-subscribe.`,

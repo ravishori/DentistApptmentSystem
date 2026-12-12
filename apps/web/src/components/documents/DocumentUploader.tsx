@@ -2,6 +2,8 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { DocumentType, ALL_DOC_TYPES, DOC_TYPE_META } from './types';
 import { documentsApi } from '@/lib/api';
+import { parseApiError } from '@/lib/api-error';
+import { ACCEPTED_EXTENSIONS, MAX_UPLOAD_MB, validateUpload } from '@/lib/document-upload';
 
 interface Props {
   patientId: string;
@@ -9,8 +11,8 @@ interface Props {
   onUploaded: (doc: any) => void;
 }
 
-const ACCEPTED = '.jpg,.jpeg,.png,.webp,.tiff,.pdf,.dcm,.doc,.docx';
-const MAX_MB   = 50;
+const ACCEPTED = ACCEPTED_EXTENSIONS;
+const MAX_MB   = MAX_UPLOAD_MB;
 
 export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
   const inputRef   = useRef<HTMLInputElement>(null);
@@ -24,7 +26,8 @@ export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
   const [error,    setError]      = useState('');
 
   const accept = (f: File) => {
-    if (f.size > MAX_MB * 1_048_576) { setError(`File must be under ${MAX_MB} MB`); return; }
+    const check = validateUpload(f);
+    if (!check.ok) { setFile(null); setError(check.message ?? 'This file cannot be uploaded.'); return; }
     setFile(f);
     setError('');
     // Auto-infer doc type from filename
@@ -64,7 +67,7 @@ export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
       setFile(null); setDesc(''); setTags(''); setProgress(0); setDocType('other');
       if (inputRef.current) inputRef.current.value = '';
     } catch (err: any) {
-      setError(err?.response?.data?.message ?? 'Upload failed. Please try again.');
+      setError(parseApiError(err).message);
     } finally {
       setUploading(false);
     }
@@ -164,10 +167,11 @@ export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
         {/* Description */}
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide block mb-1">
+            <label htmlFor="doc-desc" className="text-xs font-semibold text-slate-500 uppercase tracking-wide block mb-1">
               Description
             </label>
             <input
+              id="doc-desc"
               value={desc}
               onChange={e => setDesc(e.target.value)}
               placeholder="e.g. Full mouth OPG"
@@ -175,10 +179,11 @@ export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide block mb-1">
+            <label htmlFor="doc-tags" className="text-xs font-semibold text-slate-500 uppercase tracking-wide block mb-1">
               Tags <span className="text-slate-400 font-normal">(comma-separated)</span>
             </label>
             <input
+              id="doc-tags"
               value={tags}
               onChange={e => setTags(e.target.value)}
               placeholder="panoramic, pre-treatment"
@@ -204,7 +209,7 @@ export function DocumentUploader({ patientId, visitId, onUploaded }: Props) {
         )}
 
         {error && (
-          <p className="text-sm text-red-600 flex items-center gap-1.5">
+          <p role="alert" className="text-sm text-red-600 flex items-center gap-1.5">
             <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />

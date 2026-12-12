@@ -69,12 +69,12 @@ export class BookingFlow {
 
     if (!dentists.length) {
       await this.sender.sendText(phone, '⚠️ No dentists available right now. Please call us to book.');
-      await this.sessions.end(phone);
+      await this.sessions.end(session);
       return;
     }
 
     // Cache dentist list in session for reference during selection
-    await this.sessions.patchData(phone, { dentists });
+    await this.sessions.patchData(session, { dentists });
 
     await this.sender.sendList(phone, TemplateBuilder.list({
       header:  '🦷 Book an Appointment',
@@ -106,7 +106,7 @@ export class BookingFlow {
       return;
     }
 
-    await this.sessions.advanceStep(session.phone, 'SELECT_DATE', {
+    await this.sessions.advanceStep(session, 'SELECT_DATE', {
       dentistId:   dentist.id,
       dentistName: dentist.fullName,
     });
@@ -154,7 +154,7 @@ export class BookingFlow {
       return;
     }
 
-    await this.sessions.advanceStep(session.phone, 'SELECT_SLOT', { date: dateStr, slots });
+    await this.sessions.advanceStep(session, 'SELECT_SLOT', { date: dateStr, slots });
 
     // Group slots into morning / afternoon / evening
     const morning   = slots.filter((s) => s.startTime < '12:00:00');
@@ -198,7 +198,7 @@ export class BookingFlow {
       return;
     }
 
-    await this.sessions.advanceStep(session.phone, 'CONFIRM', {
+    await this.sessions.advanceStep(session, 'CONFIRM', {
       slotId:    slot.id,
       startTime: slot.startTime,
       endTime:   slot.endTime,
@@ -227,7 +227,7 @@ export class BookingFlow {
 
     if (!['CONFIRM_YES', 'YES', '1', 'Y'].includes(upper)) {
       await this.sender.sendText(session.phone, '👍 No problem! Your booking has been cancelled.\n\nReply *MENU* to start over.');
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
       return;
     }
 
@@ -240,20 +240,20 @@ export class BookingFlow {
         session.phone,
         `⚠️ We couldn't find your patient record.\nPlease call us at your clinic to book, or visit us in person.`,
       );
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
       return;
     }
 
     // Conflict guard — re-check the slot is still free
     const slot = await this.prisma.appointmentSlot.findFirst({
-      where: { id: session.data.slotId, isBooked: false, isBlocked: false },
+      where: { id: session.data.slotId, clinicId: session.clinicId, isBooked: false, isBlocked: false },
     });
     if (!slot) {
       await this.sender.sendText(
         session.phone,
         `😟 Sorry, that slot was just taken! Let's find you another one.`,
       );
-      await this.sessions.advanceStep(session.phone, 'SELECT_DATE');
+      await this.sessions.advanceStep(session, 'SELECT_DATE');
       await this.sender.sendText(session.phone, 'Please enter your preferred date again (DD-MM-YYYY):');
       return;
     }
@@ -279,7 +279,7 @@ export class BookingFlow {
         },
       });
       await tx.appointmentSlot.update({
-        where: { id: slot.id },
+        where: { id: slot.id, clinicId: session.clinicId },
         data:  { isBooked: true },
       });
       return appt;
@@ -287,7 +287,7 @@ export class BookingFlow {
 
     this.logger.log(`Booked via WhatsApp → appt ${appointment.id} patient ${patient.id}`);
 
-    await this.sessions.end(session.phone);
+    await this.sessions.end(session);
 
     const date = dayjs(session.data.date).format('D MMM YYYY');
     await this.sender.sendTemplate(TemplateBuilder.appointmentConfirmation({

@@ -14,7 +14,7 @@ import { setContextActor } from '../observability/context-store';
  *
  * Flow:
  *  1. Extract Bearer token from Authorization header.
- *  2. Decode payload — extract clinicId, userId, role.
+ *  2. VERIFY the token signature/expiry (unverifiable tokens get no tenant context and are rejected later by JwtAuthGuard).
  *  3. Load clinic from Redis cache (TTL 5 min) or Postgres.
  *  4. Validate clinic is active and subscription is not cancelled.
  *  5. Attach { user, clinicId } to request for downstream use.
@@ -42,10 +42,15 @@ export class TenantMiddleware implements NestMiddleware {
 
     const token = authHeader.split(' ')[1];
 
-    // ── Decode (don't verify here — JwtAuthGuard does that) ──────────────────
+    // ── Verify the signature BEFORE any tenant-specific work ────────────────────────────────────────────────────────────────────────
+    // An unverified token is attacker-controlled: its clinicId must not trigger a clinic lookup, a cache write or a clinic-specific
+    // answer (a forged token naming a deactivated clinic used to get 403 while an active/unknown one got 401: an unauthenticated
+    // clinic-state oracle). A token that does not verify (bad signature, alg=none, expired, malformed) gets NO tenant context here
+    // and falls through; JwtAuthGuard then rejects it with the same 401 for every clinic claim. Verification here is the same
+    // check passport-jwt performs (same secret, expiry enforced); the strategy still does the user/clinic-membership checks.
     let payload: any;
     try {
-      payload = this.jwt.decode(token) as any;
+      payload = this.jwt.verify(token, { secret: this.config.get<string>('jwt.secret') });
     } catch {
       return next();
     }

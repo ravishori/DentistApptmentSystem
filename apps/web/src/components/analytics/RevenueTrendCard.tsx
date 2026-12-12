@@ -13,17 +13,21 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert } from '@/components/ui/alert';
+import { useSessionScope } from '@/lib/session-scope';
 
 export interface RevenueAccessInfo {
   canView: boolean;
+  /** O-8: clinic-wide revenue (a dentist's grant covers own-patient figures only). Missing means no. */
+  canViewClinicWide?: boolean;
   canManage: boolean;
   showOnDashboard: boolean;
 }
 
 /** Capability probe — returns booleans only, so it is safe to call for every staff member. */
 export function useRevenueAccess() {
+  const scope = useSessionScope();
   return useQuery<RevenueAccessInfo>({
-    queryKey: ['revenue-access-me'],
+    queryKey: ['revenue-access-me', scope],
     queryFn: revenueApi.me,
     staleTime: 60_000,
     retry: false,
@@ -52,12 +56,13 @@ function Stat({ label, value, hint, tone }: { label: string; value: string; hint
 export function RevenueTrendCard({ mode, className }: { mode: 'reports' | 'dashboard'; className?: string }) {
   const qc = useQueryClient();
   const { data: access } = useRevenueAccess();
+  const scope = useSessionScope();
   const [months, setMonths] = useState(6);
 
-  const visible = !!access?.canView && (mode === 'reports' || access.showOnDashboard);
+  const visible = !!access?.canViewClinicWide && (mode === 'reports' || access.showOnDashboard);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['revenue-trend', months],
+    queryKey: ['revenue-trend', scope, months],
     queryFn: () => revenueApi.trend(months),
     enabled: visible,
     retry: false,

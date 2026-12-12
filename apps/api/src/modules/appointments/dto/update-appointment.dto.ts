@@ -27,7 +27,7 @@ export class UpdateAppointmentStatusDto {
 
 export class RescheduleAppointmentDto {
   @ApiPropertyOptional({ example: '2024-11-20' })
-  @IsDateString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date must be YYYY-MM-DD' })
   date: string;
 
   @ApiPropertyOptional({ example: '14:30' })

@@ -115,28 +115,14 @@ export class RazorpayWebhookService {
   }
 
   // ── payment.failed ────────────────────────────────────────────────────────
-  // Mark invoice back to 'sent' (not cancelled) so patient can retry.
+  // A failed attempt moves no money, so it NEVER changes invoice state (it used to force every non-paid invoice,
+  // including cancelled/refunded ones, back to 'sent'). The invoice stays payable exactly as it was; we only log.
 
   private async onPaymentFailed(payload: any) {
     const entity    = payload.payload.payment.entity;
     const invoiceId = entity.notes?.invoiceId as string | undefined;
-
     if (!invoiceId) return;
-
-    const invoice = await this.prisma.invoice.findUnique({ where: { id: invoiceId } });
-    if (!invoice || invoice.status === 'paid') return;
-
-    await this.prisma.invoice.update({
-      where: { id: invoiceId },
-      data:  { status: 'sent' },   // keep as 'sent' so retry is possible
-    });
-
-    this.logger.warn(
-      `Payment failed for invoice ${invoiceId} — reason: ${entity.error_description ?? 'unknown'}`,
-    );
-
-    // Optionally fire an event so a WhatsApp "payment failed" message can be sent
-    // this.emitter.emit('payment.failed', { invoiceId, ... });
+    this.logger.warn(`Payment failed for invoice ${invoiceId} — reason: ${entity.error_description ?? 'unknown'}`);
   }
 
   // ── payment_link.paid ─────────────────────────────────────────────────────

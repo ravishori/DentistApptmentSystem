@@ -35,6 +35,11 @@ Alerts are de-duplicated for `ALERT_COOLDOWN_SECONDS` (default 5 min): **one e-m
 | `CLIENT_FATAL_ERROR` | Browser render error | `client.error` events (`page`, sanitised message) | Reproduce on that page; ship a fix |
 | `TEST_ALERT` | Someone ran the test | — | None |
 
+### Background codes (Phase 1)
+- `QUEUE_JOB_EXHAUSTED` (critical): a notification job gave up after its retries. Find `queue.job_exhausted` in the logs (the alert's request id is the request that enqueued it); the job stays in Bull's failed set. Fix the cause (usually database or Redis), then re-add the notification; nothing re-runs it automatically.
+- `QUEUE_ERROR` (critical): the queue lost Redis. Treat as `CACHE_UNAVAILABLE`; jobs are not processed until it recovers.
+- `CRON_FAILED` / `CRON_RECOVERED` (critical): a reminder or follow-up tick failed (usually the database). Reminders resume on the next tick; `CRON_RECOVERED` confirms it. See `docs/OBSERVABILITY.md` §9.
+
 ## 3. Verify recovery
 
 1. `GET /health/ready` → `200` with `database: up`.

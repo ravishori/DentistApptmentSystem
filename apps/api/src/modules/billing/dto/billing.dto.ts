@@ -16,6 +16,8 @@ export class InvoiceItemDto {
 export class CreateInvoiceDto {
   @ApiProperty() @IsUUID() patientId: string;
   @ApiPropertyOptional() @IsUUID() @IsOptional() appointmentId?: string;
+  /** O-8 D1: owning dentist of a MANUAL invoice (no appointment). Must be an active dentist of this clinic. Ignored/rejected when it contradicts the appointment. */
+  @ApiPropertyOptional() @IsUUID() @IsOptional() dentistId?: string;
 
   @ApiProperty({ type: [InvoiceItemDto] })
   @IsArray() @ValidateNested({ each: true }) @Type(() => InvoiceItemDto)

@@ -7,9 +7,11 @@
  */
 
 import {
-  Injectable, NotFoundException, BadRequestException, Logger,
+  Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger,
 } from '@nestjs/common';
 import { PrismaService }  from '../../prisma/prisma.service';
+import { roleHasPermission } from '../../common/guards/permissions.guard';
+import { assertClinicalPatientAccess, CLINICAL_DOCUMENT_TYPES, isClinicalDocumentType } from '../patients/clinical-access';
 import { S3Service }      from './s3.service';
 import { AiTaggingService } from './ai-tagging.service';
 import { UploadDocumentDto, DocumentType } from './dto/upload-document.dto';
@@ -27,6 +29,10 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]);
+
+/** Roles that reach patient documents at all (`patients:read` holders); anything else, or a missing actor, fails closed. */
+export interface DocumentActor { id: string; role: string }
+const DOCUMENT_ROLES = ['dentist', 'receptionist', 'clinic_admin', 'super_admin'];
 
 @Injectable()
 export class DocumentsService {
@@ -46,7 +52,11 @@ export class DocumentsService {
     uploaderId: string,
     dto:        UploadDocumentDto,
     file:       Express.Multer.File,
+    actor:      DocumentActor,
   ) {
+    await this.authorize(clinicId, patientId, actor);   // R2-01d: authorization before anything is stored
+    // O-8 D2: a clinical document type needs the dedicated clinical-upload capability IN ADDITION to documents:write (route). It never grants reading.
+    if (isClinicalDocumentType(dto.type) && !roleHasPermission(actor?.role, 'clinicaldocs:write')) throw new ForbiddenException('Access denied');
     // Guards
     if (file.size > MAX_FILE_BYTES) {
       throw new BadRequestException(`File exceeds 50 MB limit (${(file.size / 1_048_576).toFixed(1)} MB)`);
@@ -55,9 +65,7 @@ export class DocumentsService {
       throw new BadRequestException(`Unsupported file type: ${file.mimetype}`);
     }
 
-    await this.assertPatient(clinicId, patientId);
-
-    if (dto.visitId) await this.assertVisit(clinicId, dto.visitId, patientId);
+    if (dto.visitId) await this.assertVisit(clinicId, dto.visitId, patientId, actor);
 
     // AI tagging (non-blocking — failures degrade gracefully)
     let autoTags:      string[] = [];
@@ -110,11 +118,11 @@ export class DocumentsService {
 
   // ── List ───────────────────────────────────────────────────────────────────
 
-  async findAll(clinicId: string, patientId: string, page = 1, limit = 20) {
-    await this.assertPatient(clinicId, patientId);
+  async findAll(clinicId: string, patientId: string, page = 1, limit = 20, actor?: DocumentActor) {
+    await this.authorize(clinicId, patientId, actor);
 
     const skip  = (page - 1) * limit;
-    const where: Prisma.DocumentWhereInput = { clinicId, patientId, isActive: true };
+    const where: Prisma.DocumentWhereInput = { clinicId, patientId, isActive: true, AND: this.visibility(actor!) };
 
     const [rawDocs, total] = await Promise.all([
       this.prisma.document.findMany({
@@ -133,9 +141,10 @@ export class DocumentsService {
 
   // ── Single ─────────────────────────────────────────────────────────────────
 
-  async findOne(clinicId: string, patientId: string, id: string) {
+  async findOne(clinicId: string, patientId: string, id: string, actor?: DocumentActor) {
+    await this.authorize(clinicId, patientId, actor);
     const doc = await this.prisma.document.findFirst({
-      where:   { id, clinicId, patientId, isActive: true },
+      where:   { id, clinicId, patientId, isActive: true, AND: this.visibility(actor!) },   // the presigned URL below is created only after this passes
       include: { uploadedBy: { select: { fullName: true, role: true } } },
     });
     if (!doc) throw new NotFoundException('Document not found');
@@ -144,8 +153,8 @@ export class DocumentsService {
 
   // ── Search ─────────────────────────────────────────────────────────────────
 
-  async search(clinicId: string, patientId: string, dto: SearchDocumentsDto) {
-    await this.assertPatient(clinicId, patientId);
+  async search(clinicId: string, patientId: string, dto: SearchDocumentsDto, actor?: DocumentActor) {
+    await this.authorize(clinicId, patientId, actor);
 
     const page  = dto.page  ?? 1;
     const limit = dto.limit ?? 20;
@@ -154,6 +163,7 @@ export class DocumentsService {
     // Build WHERE conditions
     const conditions: Prisma.DocumentWhereInput[] = [
       { clinicId, patientId, isActive: true },
+      ...this.visibility(actor!),
     ];
 
     if (dto.type)  conditions.push({ type: dto.type as any });
@@ -200,8 +210,8 @@ export class DocumentsService {
   async update(clinicId: string, patientId: string, id: string, data: {
     description?: string;
     tags?:        string[];
-  }) {
-    await this.findOne(clinicId, patientId, id); // asserts ownership
+  }, actor?: DocumentActor) {
+    await this.findOne(clinicId, patientId, id, actor); // asserts ownership, type permission and visit ownership
 
     return this.prisma.document.update({
       where: { id },
@@ -214,8 +224,8 @@ export class DocumentsService {
 
   // ── Soft delete ────────────────────────────────────────────────────────────
 
-  async remove(clinicId: string, patientId: string, id: string) {
-    const doc = await this.findOne(clinicId, patientId, id);
+  async remove(clinicId: string, patientId: string, id: string, actor?: DocumentActor) {
+    const doc = await this.findOne(clinicId, patientId, id, actor);
 
     // Soft-delete in DB; optionally schedule S3 delete
     await this.prisma.document.update({
@@ -233,9 +243,12 @@ export class DocumentsService {
 
   // ── Documents for a visit ─────────────────────────────────────────────────
 
-  async findByVisit(clinicId: string, visitId: string) {
+  /** The visit must belong to the patient in the path AND the caller's clinic; otherwise 404 (never an empty list). */
+  async findByVisit(clinicId: string, patientId: string, visitId: string, actor?: DocumentActor) {
+    await this.authorize(clinicId, patientId, actor);
+    await this.assertVisit(clinicId, visitId, patientId, actor);
     const rawDocs = await this.prisma.document.findMany({
-      where:   { clinicId, visitId, isActive: true },
+      where:   { clinicId, patientId, visitId, isActive: true, AND: this.visibility(actor!) },
       orderBy: { createdAt: 'asc' },
     });
     return this.s3.attachPresignedUrls(rawDocs);
@@ -243,13 +256,31 @@ export class DocumentsService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  private async assertPatient(clinicId: string, patientId: string) {
-    const p = await this.prisma.patient.findFirst({ where: { id: patientId, clinicId } });
+  /**
+   * Patient-level authorization for every document operation. Fail closed on a missing actor or unknown role. A dentist must also
+   * pass the clinical relationship gate (appointment/visit/prescription with them, or an unassigned patient).
+   */
+  private async authorize(clinicId: string, patientId: string, actor: DocumentActor | undefined) {
+    if (!actor || typeof actor.id !== 'string' || !actor.id || !DOCUMENT_ROLES.includes(actor.role)) throw new ForbiddenException('Access denied');
+    if (actor.role === 'dentist') return assertClinicalPatientAccess(this.prisma as any, clinicId, patientId, actor);
+    const p = await this.prisma.patient.findFirst({ where: { id: patientId, clinicId }, select: { id: true } });
     if (!p) throw new NotFoundException('Patient not found');
   }
 
-  private async assertVisit(clinicId: string, visitId: string, patientId: string) {
-    const v = await this.prisma.visit.findFirst({ where: { id: visitId, clinicId, patientId } });
+  /**
+   * Row-level visibility, applied inside the Prisma `where`:
+   *  - clinical document types (x-ray, report, lab result, prescription, clinical photograph) need `treatments:read` (D7);
+   *  - a dentist sees documents that are not tied to a visit, or tied to THEIR OWN visit (D6).
+   */
+  private visibility(actor: DocumentActor): Prisma.DocumentWhereInput[] {
+    const out: Prisma.DocumentWhereInput[] = [];
+    if (!roleHasPermission(actor.role, 'treatments:read')) out.push({ type: { notIn: [...CLINICAL_DOCUMENT_TYPES] as any } });
+    if (actor.role === 'dentist') out.push({ OR: [{ visitId: null }, { visit: { is: { dentistId: actor.id } } }] });
+    return out;
+  }
+
+  private async assertVisit(clinicId: string, visitId: string, patientId: string, actor?: DocumentActor) {
+    const v = await this.prisma.visit.findFirst({ where: { id: visitId, clinicId, patientId, ...(actor?.role === 'dentist' ? { dentistId: actor.id } : {}) } });
     if (!v) throw new NotFoundException('Visit not found');
   }
 }

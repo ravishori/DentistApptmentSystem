@@ -28,7 +28,7 @@ export class UsersService {
     if (existing) throw new ConflictException('User already exists with this email');
     const passwordHash = await bcrypt.hash(dto.password, 12);
     return this.prisma.user.create({
-      data: { clinicId, fullName: dto.fullName, email: dto.email, passwordHash, role: dto.role as any,
+      data: { clinicId, fullName: dto.fullName, email: dto.email, passwordHash, activatedAt: new Date(), role: dto.role as any,
               phone: dto.phone, specialization: dto.specialization },
     });
   }

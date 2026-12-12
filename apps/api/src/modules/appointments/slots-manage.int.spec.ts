@@ -12,9 +12,12 @@ jest.mock('../../prisma/prisma.service', () => ({ PrismaService: class {} }), { 
 import { PrismaClient } from '@prisma/client';
 import { AppointmentsService } from './appointments.service';
 import { SlotsService } from './slots.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 d('Slot manager and appointment UI actions on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
@@ -26,6 +29,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
   let free: string, booked: string, blocked: string, spare: string;
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mkClinic = (n: string) => prisma.clinic.create({ data: { name: n, slug: n + Date.now(), email: n + Date.now() + '@slotmgr.test' } as any });
     c1 = (await mkClinic('sma')).id;
     c2 = (await mkClinic('smb')).id;
@@ -45,7 +49,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
     blocked = await mk(c1, dentist, '10:00:00', '10:30:00', { isBlocked: true, blockReason: 'Leave' });
     spare = await mk(c1, dentist, '10:30:00', '11:00:00');
     await mk(c2, dentist2, '09:00:00', '09:30:00');           // another clinic's slot on the same day
-    await apptSvc.book(c1, actor, { patientId: patient, dentistId: dentist, date: day, startTime: '09:30', type: 'consultation' } as any);
+    await apptSvc.book(c1, { id: actor, role: 'clinic_admin' }, { patientId: patient, dentistId: dentist, date: day, startTime: '09:30', type: 'consultation' } as any);
   });
 
   afterAll(async () => {
@@ -92,7 +96,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
 
   it('cancelling with a reason releases the slot (it shows as free again) and records who and why', async () => {
     const appt = await prisma.appointment.findFirstOrThrow({ where: { clinicId: c1, slotId: booked } });
-    await apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'Patient called' } as any, actor);
+    await apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'Patient called' } as any, { id: actor, role: 'clinic_admin' });
     const after = await prisma.appointment.findUniqueOrThrow({ where: { id: appt.id } });
     expect(after).toMatchObject({ status: 'cancelled', cancelReason: 'Patient called', cancelledById: actor, slotId: null });
     expect((await slotsSvc.listForDay(c1, dentist, day)).find((s) => s.id === booked)).toMatchObject({ isBooked: false, isBlocked: false });
@@ -100,7 +104,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
 
   it('reschedule into a blocked slot is refused and leaves both slots as they were', async () => {
     const appt = await prisma.appointment.findFirstOrThrow({ where: { clinicId: c1, slotId: booked } });
-    await expect(apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:00' } as any, actor)).rejects.toThrow(/not available/i);
+    await expect(apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:00' } as any, { id: actor, role: 'clinic_admin' })).rejects.toThrow(/not available/i);
     expect((await prisma.appointmentSlot.findUnique({ where: { id: booked } }))!.isBooked).toBe(true);
     expect((await prisma.appointmentSlot.findUnique({ where: { id: blocked } }))!.isBooked).toBe(false);
     expect((await prisma.appointment.findUniqueOrThrow({ where: { id: appt.id } })).status).toBe('scheduled');
@@ -108,7 +112,7 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
 
   it('reschedule to a free slot moves the booking: old slot freed, new slot claimed, new row linked to the old one', async () => {
     const appt = await prisma.appointment.findFirstOrThrow({ where: { clinicId: c1, slotId: booked } });
-    const moved = await apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:30', reason: 'Patient asked' } as any, actor);
+    const moved = await apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:30', reason: 'Patient asked' } as any, { id: actor, role: 'clinic_admin' });
     expect((moved as any).rescheduledFromId).toBe(appt.id);
     expect((await prisma.appointmentSlot.findUnique({ where: { id: booked } }))!.isBooked).toBe(false);
     expect((await prisma.appointmentSlot.findUnique({ where: { id: spare } }))!.isBooked).toBe(true);
@@ -117,15 +121,15 @@ d('Slot manager and appointment UI actions on PostgreSQL', () => {
 
   it('clinic B cannot cancel or reschedule clinic A\'s appointment', async () => {
     const appt = await prisma.appointment.findFirstOrThrow({ where: { clinicId: c1, slotId: booked } });
-    await expect(apptSvc.updateStatus(c2, appt.id, { status: 'cancelled', reason: 'x' } as any, actor)).rejects.toThrow(/not found/i);
-    await expect(apptSvc.reschedule(c2, appt.id, { date: day, startTime: '10:30' } as any, actor)).rejects.toThrow(/not found/i);
+    await expect(apptSvc.updateStatus(c2, appt.id, { status: 'cancelled', reason: 'x' } as any, { id: actor, role: 'clinic_admin' })).rejects.toThrow(/not found/i);
+    await expect(apptSvc.reschedule(c2, appt.id, { date: day, startTime: '10:30' } as any, { id: actor, role: 'clinic_admin' })).rejects.toThrow(/not found/i);
     expect((await prisma.appointment.findUniqueOrThrow({ where: { id: appt.id } })).status).toBe('scheduled');
   });
 
   it('a completed or already-cancelled appointment cannot be cancelled or rescheduled', async () => {
     const appt = await prisma.appointment.findFirstOrThrow({ where: { clinicId: c1, slotId: booked } });
-    await apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'first' } as any, actor);
-    await expect(apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'again' } as any, actor)).rejects.toThrow();
-    await expect(apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:30' } as any, actor)).rejects.toThrow(/Only scheduled or confirmed/i);
+    await apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'first' } as any, { id: actor, role: 'clinic_admin' });
+    await expect(apptSvc.updateStatus(c1, appt.id, { status: 'cancelled', reason: 'again' } as any, { id: actor, role: 'clinic_admin' })).rejects.toThrow();
+    await expect(apptSvc.reschedule(c1, appt.id, { date: day, startTime: '10:30' } as any, { id: actor, role: 'clinic_admin' })).rejects.toThrow(/Only scheduled or confirmed/i);
   });
 });
