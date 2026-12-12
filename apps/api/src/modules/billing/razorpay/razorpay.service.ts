@@ -208,8 +208,15 @@ export class RazorpayService {
 
     // Confirm with Razorpay that the payment exists, belongs to the order and was authorised.
     const rzpPayment = await this.rzp.payments.fetch(dto.razorpay_payment_id);
-    if (rzpPayment.order_id !== dto.razorpay_order_id
-        || !['captured', 'authorized'].includes(rzpPayment.status)) {
+    if (rzpPayment.order_id !== dto.razorpay_order_id) {
+      throw new BadRequestException('Payment is not completed for this order');
+    }
+    // `authorized` = funds held by the bank, NOT captured: nothing is booked and the invoice stays unpaid. The `payment.captured` webhook records the
+    // payment once Razorpay captures it (idempotent by payment id). Any other state (failed, created, refunded...) is rejected as before.
+    if (rzpPayment.status === 'authorized') {
+      return { success: false, pending: true, status: 'authorized', message: 'Payment authorised but not yet captured; the invoice will update when it is captured' };
+    }
+    if (rzpPayment.status !== 'captured') {
       throw new BadRequestException('Payment is not completed for this order');
     }
 
