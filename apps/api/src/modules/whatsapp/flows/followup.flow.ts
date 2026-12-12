@@ -115,8 +115,8 @@ export class FollowupFlow {
               { id: 'RATE_1', title: '⭐         Very Poor' },
             ]),
           );
-          await this.sessions.startFlow(phone, appt.clinic.id, 'FOLLOWUP', 'AWAIT_RATING');
-          await this.sessions.patchData(phone, { appointmentId: appt.id, patientName: appt.patient.fullName });
+          const fuSession = await this.sessions.startFlow(phone, appt.clinic.id, 'FOLLOWUP', 'AWAIT_RATING');
+          await this.sessions.patchData(fuSession, { appointmentId: appt.id, patientName: appt.patient.fullName });
         } catch (err) {
           this.logger.warn(`Follow-up rating prompt failed after the template was delivered → appt ${appt.id}: ${errText(err)}`);
         }
@@ -186,14 +186,14 @@ export class FollowupFlow {
 
     if (rating <= 3) {
       // Negative experience → ask for feedback
-      await this.sessions.advanceStep(session.phone, 'AWAIT_FEEDBACK', { rating });
+      await this.sessions.advanceStep(session, 'AWAIT_FEEDBACK', { rating });
       await this.sender.sendText(
         session.phone,
         `Thank you for the honest feedback 🙏\n\nWe're sorry your experience wasn't perfect. Please tell us what we can improve:`,
       );
     } else {
       // Positive experience → offer rebook
-      await this.sessions.advanceStep(session.phone, 'AWAIT_REBOOK', { rating });
+      await this.sessions.advanceStep(session, 'AWAIT_REBOOK', { rating });
       await this.sender.sendButtons(
         session.phone,
         TemplateBuilder.buttons(
@@ -227,7 +227,7 @@ export class FollowupFlow {
       },
     }).catch(() => {});
 
-    await this.sessions.advanceStep(session.phone, 'AWAIT_REBOOK');
+    await this.sessions.advanceStep(session, 'AWAIT_REBOOK');
 
     await this.sender.sendButtons(
       session.phone,
@@ -246,7 +246,7 @@ export class FollowupFlow {
   private async handleRebook(session: WaSession, input: string): Promise<void> {
     if (['REBOOK_YES', 'YES', '1', 'Y', 'BOOK'].includes(input)) {
       // Hand off to the booking flow
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
       await this.sender.sendText(
         session.phone,
         `Great! Let's book your next visit 🦷\n\nReply *BOOK* to start.`,
@@ -256,7 +256,7 @@ export class FollowupFlow {
         session.phone,
         `No problem! Take care, and we look forward to seeing you again 😊`,
       );
-      await this.sessions.end(session.phone);
+      await this.sessions.end(session);
     }
   }
 }

@@ -75,6 +75,9 @@ export class WebhookHandler {
       return;
     }
 
+    // WP-TEN-2: no clinic context (or a malformed one) means nothing is persisted, read or sent.
+    this.sessions.assertScope({ phone, clinicId });
+
     // The message text is free-form patient input (names, symptoms): log its size and the button id only.
     this.logger.log(`Inbound WA → ${maskPhone(phone)} | bodyLength=${body.length} | button="${buttonId ?? ''}"`);
 
@@ -278,7 +281,7 @@ export class WebhookHandler {
       where: { clinicId, phone },
       data:  { waOptIn: false },
     });
-    await this.sessions.end(phone);
+    await this.sessions.end({ phone, clinicId });
     await this.sender.sendText(
       phone,
       `You have been unsubscribed from WhatsApp notifications. Reply *START* anytime to re-subscribe.`,
