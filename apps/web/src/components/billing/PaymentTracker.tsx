@@ -1,5 +1,6 @@
 'use client';
 import React, { useRef, useState } from 'react';
+import { paymentOutcome, PENDING_PAYMENT_MESSAGE } from '@/lib/payment-outcome';
 import { billingApi } from '@/lib/api';
 
 // Insurance is intentionally excluded from manual-payment choices. Insurance
@@ -82,8 +83,19 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
         order_id: order.orderId,
         name:     'DentalEase',
         handler:  async (resp: any) => {
-          await billingApi.verifyPayment({ ...resp, invoiceId: invoice.id });
-          onUpdated?.({ ...invoice, status: 'paid', balanceAmount: 0, paidAmount: totalAmount });
+          // HTTP 200 is not proof of payment: an authorised-but-not-captured payment comes back as { success:false, pending:true } and is NOT booked.
+          // verifyPayment() already unwraps the API envelope, so the payload is passed straight in.
+          let outcome: ReturnType<typeof paymentOutcome> = 'failed';
+          try {
+            outcome = paymentOutcome(await billingApi.verifyPayment({ ...resp, invoiceId: invoice.id }));
+          } catch { /* a rejected verification (HTTP 4xx/5xx or network) is never a payment: handled as 'failed' below */ }
+          if (outcome === 'paid') {
+            onUpdated?.({ ...invoice, status: 'paid', balanceAmount: 0, paidAmount: totalAmount });
+          } else if (outcome === 'pending') {
+            alert(PENDING_PAYMENT_MESSAGE);
+          } else {
+            alert('Payment could not be confirmed. If money was deducted, contact support before paying again.');
+          }
         },
       });
       rzp.open();

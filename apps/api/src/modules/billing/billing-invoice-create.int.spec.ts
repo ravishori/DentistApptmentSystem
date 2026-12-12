@@ -256,4 +256,17 @@ d('invoice creation (real PostgreSQL)', () => {
     expect(r.duplicate).toBeUndefined();
     expect(await prisma.payment.count({ where: { invoiceId: ib.id } })).toBe(1);
   });
+
+  it('Idempotency-Key racing on TWO invoices at once: exactly one payment is recorded, the loser is a 409 (never a 500), and balances stay consistent', async () => {
+    const w = await world();
+    const i1: any = await w.create(); const i2: any = await w.create();
+    await prisma.invoice.updateMany({ where: { id: { in: [i1.id, i2.id] } }, data: { status: 'sent' } });
+    const settled = await Promise.allSettled([i1, i2, i1, i2, i1, i2].map((i) => billing.recordManualPayment(w.clinic.id, i.id, { amount: 100, method: 'cash' } as any, undefined, 'key-race-0001')));
+    const ok = settled.filter((r) => r.status === 'fulfilled');
+    const bad = settled.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    for (const r of bad) expect(r.reason?.status).toBe(409);            // ConflictException only: no raw P2002, no 500
+    expect(await prisma.payment.count({ where: { clinicId: w.clinic.id, idempotencyKey: 'key-race-0001' } })).toBe(1);
+    await w.expectConsistent();
+  });
 });

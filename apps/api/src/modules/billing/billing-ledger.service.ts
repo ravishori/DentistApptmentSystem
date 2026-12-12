@@ -199,6 +199,15 @@ export class BillingLedgerService {
         const payment = await this.prisma.payment.findFirst({ where: { razorpayPaymentId: input.razorpayPaymentId } });
         return payment ? { outcome: 'duplicate', payment } : { outcome: 'ignored' };
       }
+      // WP-BILL-2D follow-up: two requests racing the same Idempotency-Key on DIFFERENT invoices are not serialised by an invoice lock; the partial
+      // unique index rejects the loser. That is a client conflict (409), never an unhandled 500. The transaction already rolled back, so nothing was written.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' && input.source === 'manual' && input.idempotencyKey) {
+        const prior = await this.prisma.payment.findFirst({ where: { clinicId: input.clinicId, idempotencyKey: input.idempotencyKey } });
+        if (prior && prior.invoiceId === input.invoiceId && prior.method === (input.method as any) && prior.amount.toFixed(2) === amountDec) {
+          return { outcome: 'duplicate', payment: prior } as const;
+        }
+        throw new ConflictException('Idempotency-Key was already used for a different payment');
+      }
       throw err;
     }
   }
