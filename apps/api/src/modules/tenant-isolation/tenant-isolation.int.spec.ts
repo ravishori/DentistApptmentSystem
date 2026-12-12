@@ -178,7 +178,7 @@ d('B1 cross-tenant isolation on PostgreSQL (HTTP, real services)', () => {
     must('override', await call(c, 'admin', 'POST', '/clinic-management/schedule-overrides', { dentistId: c.users.dentist, date: monday, type: 'leave', reason: 'seed' }));
     const visit = must('visit', await call(c, 'dentist', 'POST', `/patients/${c.patient}/ehr/visits`, { dentistId: c.users.dentist, visitDate: monday, chiefComplaint: `Pain ${c.mark}`, clinicalNotes: `Notes ${c.mark}` }));
     c.ids.visit = visit.id;
-    must('chart', await call(c, 'dentist', 'PATCH', `/patients/${c.patient}/ehr/chart/tooth/16`, { condition: 'decayed', notes: `Tooth ${c.mark}` }));
+    must('chart', await call(c, 'dentist', 'PATCH', `/patients/${c.patient}/ehr/chart/tooth/16`, { condition: 'decayed', notes: `Tooth ${c.mark}`, reason: 'seed: initial charting' }));
     c.ids.rx = must('rx', await call(c, 'dentist', 'POST', `/patients/${c.patient}/prescriptions`, { dentistId: c.users.dentist, notes: `Rx ${c.mark}`, items: [{ medicineName: `Drug ${c.mark}`, dosage: '1', frequency: 'bd', duration: '3d' }] })).id;
     c.ids.tpl = must('template', await call(c, 'dentist', 'POST', '/prescription-templates', { name: `Tpl ${c.mark}`, items: [{ medicineName: `TplDrug ${c.mark}`, dosage: '1', frequency: 'bd', duration: '3d' }] })).id;
     c.ids.doc = (await prisma.document.create({ data: { clinicId: c.id, patientId: c.patient, type: 'consent_form', fileName: `doc-${c.mark}.pdf`, s3Key: `k/${c.mark}`, description: `Doc ${c.mark}`, mimeType: 'application/pdf', sizeBytes: 10, uploadedById: c.users.reception } as any })).id;
@@ -214,8 +214,8 @@ d('B1 cross-tenant isolation on PostgreSQL (HTTP, real services)', () => {
     { name: 'PATCH insurance-claims/:id', role: 'admin', method: 'PATCH', path: (T) => `/billing/insurance-claims/${T.ids.claim}`, body: () => ({ notes: 'hijacked' }), ok: [200] },
     // ── EHR / clinical records
     { name: 'GET ehr/chart', role: 'dentist', method: 'GET', path: (T) => `/patients/${T.patient}/ehr/chart`, ok: [200] },
-    { name: 'PATCH ehr/chart/tooth/16', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}/ehr/chart/tooth/16`, body: () => ({ condition: 'missing', notes: 'hijacked' }), ok: [200] },
-    { name: 'PATCH ehr/chart/bulk', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}/ehr/chart/bulk`, body: () => ({ fdiNumbers: [11, 12], condition: 'missing' }), ok: [200] },
+    { name: 'PATCH ehr/chart/tooth/16', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}/ehr/chart/tooth/16`, body: () => ({ condition: 'missing', notes: 'hijacked', reason: 'cross-tenant probe' }), ok: [200] },
+    { name: 'PATCH ehr/chart/bulk', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}/ehr/chart/bulk`, body: () => ({ fdiNumbers: [11, 12], condition: 'missing', reason: 'cross-tenant probe' }), ok: [200] },
     { name: 'GET ehr/timeline', role: 'dentist', method: 'GET', path: (T) => `/patients/${T.patient}/ehr/timeline`, ok: [200] },
     { name: 'POST ehr/visits', alt: [403], role: 'dentist', method: 'POST', path: (T) => `/patients/${T.patient}/ehr/visits`, body: (T) => ({ dentistId: T.users.dentist, visitDate: monday, chiefComplaint: 'x' }), ok: [201] },
     { name: 'GET ehr/visits/:visitId', role: 'dentist', method: 'GET', path: (T) => `/patients/${T.patient}/ehr/visits/${T.ids.visit}`, ok: [200] },
