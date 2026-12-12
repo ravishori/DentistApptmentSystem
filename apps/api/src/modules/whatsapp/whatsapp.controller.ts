@@ -72,6 +72,7 @@ export class WhatsappController {
   // ── Conversations ─────────────────────────────────────────────────────────
 
   @Get('conversations')
+  @RequirePermission('whatsapp:read')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List WhatsApp conversations' })
   getConversations(
@@ -83,6 +84,7 @@ export class WhatsappController {
   }
 
   @Get('conversations/:id/messages')
+  @RequirePermission('whatsapp:read')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get messages in a conversation' })
   getMessages(

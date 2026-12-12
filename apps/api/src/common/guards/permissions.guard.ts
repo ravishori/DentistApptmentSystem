@@ -21,6 +21,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
     'documents:write',   'clinicaldocs:write',
     'billing:read',
     'whatsapp:send',
+    'whatsapp:read',
     'analytics:read',
   ]),
 
@@ -30,6 +31,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
     'billing:read',      'billing:write',
     'documents:write',   'clinicaldocs:write',   // front-desk scanning workflow; upload only, reading clinical documents still needs treatments:read
     'whatsapp:send',
+    'whatsapp:read',
     'analytics:read',
   ]),
 };

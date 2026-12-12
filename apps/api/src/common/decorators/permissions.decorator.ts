@@ -14,6 +14,7 @@ import { SetMetadata } from '@nestjs/common';
  *   treatments:read
  *   treatments:write
  *   whatsapp:send
+ *   whatsapp:read      — read WhatsApp conversations and message history (patient PHI)
  *   whatsapp:broadcast
  *   analytics:read
  *   clinic:write       — update clinic settings
@@ -26,7 +27,7 @@ export type Permission =
   | 'treatments:read'  | 'treatments:write'
   | 'documents:write'      // O-8 D2: upload / edit / delete patient documents (administrative types)
   | 'clinicaldocs:write'    // O-8 D2: ADDITIONALLY required for clinical document types (xray, report, lab_result, prescription, photo). Never implies reading them.
-  | 'whatsapp:send'    | 'whatsapp:broadcast'
+  | 'whatsapp:send'    | 'whatsapp:read' | 'whatsapp:broadcast'
   | 'analytics:read'
   | 'clinic:write'
   | 'users:write';

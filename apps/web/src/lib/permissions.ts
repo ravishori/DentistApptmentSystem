@@ -9,7 +9,7 @@ export type Permission =
   | 'billing:read' | 'billing:write'
   | 'treatments:read' | 'treatments:write'
   | 'documents:write' | 'clinicaldocs:write'
-  | 'whatsapp:send' | 'whatsapp:broadcast'
+  | 'whatsapp:send' | 'whatsapp:read' | 'whatsapp:broadcast'
   | 'analytics:read'
   | 'clinic:write'
   | 'users:write';
@@ -22,6 +22,7 @@ export const ROLE_PERMISSIONS: Record<string, ReadonlySet<Permission>> = {
     'documents:write', 'clinicaldocs:write',
     'billing:read',
     'whatsapp:send',
+    'whatsapp:read',
     'analytics:read',
   ]),
   receptionist: new Set<Permission>([
@@ -30,6 +31,7 @@ export const ROLE_PERMISSIONS: Record<string, ReadonlySet<Permission>> = {
     'billing:read', 'billing:write',
     'documents:write', 'clinicaldocs:write',
     'whatsapp:send',
+    'whatsapp:read',
     'analytics:read',
   ]),
 };
