@@ -13,6 +13,8 @@ Repository: `D:\ravishori\DentistAptSystem` (remote `origin` = `https://github.c
 | [Financial Workflow Specification](Financial_Workflow_Specification_v1.0.md) | Invoices, payments, refunds, due tracking, GST reporting, packages, insurance claims |
 | [Non-Functional Security Requirements](NFR_Security_Requirements_v1.0.md) | Authentication, authorisation, data protection, observability, operational security |
 | [Production Acceptance Criteria](Production_Acceptance_Criteria_v1.0.md) | Launch gates, security gates, operational readiness, provider verification |
+| [Phase 1 Owner Decision Register](DE-P1-ODR-001_Phase1_Owner_Decision_Register_v1.1.md) (DE-P1-ODR-001 v1.1, 2026-12-13) | Owner decisions OWN-01..OWN-12 for Phase 1 (branch scope, insurance deferral, self-registration, subscriptions, trial, OTP/MFA, payments, email provider) and open commercial decisions. **Implementation NOT authorised; production NO-GO.** |
+| [Phase 1 Technical Design Specifications](DE-P1-TDS-001_Phase1_Technical_Design_Specifications_v1.1.md) (DE-P1-TDS-001 v1.1, 2026-12-13) | Proposed designs TD-01..TD-11 traced to the register; **pending repository validation and approval; implementation NOT authorised; production NO-GO.** |
 
 ## Governance
 
@@ -69,3 +71,4 @@ In case of conflict between the documents above, the precedence for DentalEase v
 | 2026-12-05 | Identified `docs/PROJECT_FEATURE_STATUS.md` as the canonical feature tracker (two-axis classification in §3A; maintenance rule in `AGENTS.md` §1). Documentation-only. | Documentation agent |
 | 2026-12-05 | Indexed the SEC-02 phase 1 report; master reporting documents reconciled. Documentation only. | Documentation agent |
 | 2026-12-12 | Added the `docs/audit/` pointer and noted that `DATABASE_GAP_ASSESSMENT.md` and `DATABASE_REMEDIATION_PLAN.md` are referenced but absent. Documentation only. | Documentation agent |
+| 2026-12-13 | Added the Phase 1 Owner Decision Register (DE-P1-ODR-001 v1.1) and Phase 1 Technical Design Specifications (DE-P1-TDS-001 v1.1), committed verbatim from the owner-approved text. Documentation only; no implementation approval. **Unresolved repository conflicts recorded, not resolved:** (1) ODR §3 says Argon2 hashing is "retained", but the repository uses `bcryptjs` (PFSR A2, `apps/api/package.json`); (2) ODR-12/TD-11 select the Gmail API, while the repository's mail module and PFSR I6/M11 reference SES and SMTP; (3) TD-09 mandatory login OTP is not in the current login flow (PFSR A2/A3); (4) OWN-03 open self-registration versus PFSR A1/A4 open-signup policy items; (5) OWN-04/TD-07 versus the existing `ClinicSubscription` model. TD-01 and TD-04 to TD-08 depend on schema and migration work that needs separate approval. | Documentation agent |
