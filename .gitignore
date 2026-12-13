@@ -37,6 +37,9 @@ Thumbs.db
 !docs/project/DE-P1-ODR-001_Phase1_Owner_Decision_Register_v1.2.docx
 !docs/project/DE-P1-TDS-001_Phase1_Technical_Design_Specifications_v1.2.docx
 !docs/project/DE-P1-CFR-001_Phase1_Conflict_Register_v1.0.docx
+!docs/features/treatment-plans/DE-R01-IMP-001_R01_Step5A_Implementation_Evidence_v1.1.docx
+!docs/features/treatment-plans/DE-R01-TDS-001_Treatment_Plan_To_Invoice_Technical_Design_Specification_v1.9.docx
+!docs/features/treatment-plans/DE-R01-APR-002_R01_v1.9_Amendment_Approval_Record_v0.3.docx
 BRD*.txt
 
 # local development secrets + disposable local DB data (never commit)
