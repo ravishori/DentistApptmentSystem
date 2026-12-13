@@ -8,7 +8,7 @@
 **Classification:** Internal – Project Governance Document
 **Implementation authorisation:** NOT GRANTED
 **Production readiness:** NO-GO
-**Related documents:** DE-P1-ODR-001 v1.2, DE-P1-TDS-001 v1.2, DE-P1-CFR-001 v1.1 (CR-01, CR-02, CR-03, CR-09), `docs/security/sensitive-data-authorisation-review.md`
+**Related documents:** DE-P1-ODR-001 v1.3, DE-P1-TDS-001 v1.2, DE-P1-CFR-001 v1.2 (CR-01, CR-02, CR-03, CR-09), `docs/security/sensitive-data-authorisation-review.md`
 
 ## Revision History
 
@@ -16,6 +16,7 @@
 |---|---|---|---|
 | 1.0 – Proposed | 13 December 2026 | Initial proposed record (DE-P1-AUTH-ADR-001). No decision in this document is approved. | Pending owner approval |
 | 1.0 – Proposed (note added) | 14 December 2026 | Added section 17, a dated note recording the CR-01 owner decision. Sections 1 to 16 and the approval status are unchanged. | Pending owner approval |
+| 1.0 – Proposed (references reconciled) | 14 December 2026 | Related-document references updated to DE-P1-ODR-001 v1.3 and DE-P1-CFR-001 v1.2 following the CR-01 decision documentation update (TDS v1.2 unchanged). Header metadata only: sections 1 to 17, historical references and the approval status are unchanged. | Pending owner approval |
 
 ## 1. Executive Summary
 
