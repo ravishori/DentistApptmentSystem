@@ -60,7 +60,7 @@ function makeFake() {
         const { items, ...rest } = data;
         const plan = { id: uid(), status: 'draft', presentedAt: null, acceptedAt: null, completedAt: null, cancelledAt: null, createdAt: new Date().toISOString(), ...rest };
         db.plans.push(plan);
-        for (const i of items?.create ?? []) db.items.push({ id: uid(), treatmentPlanId: plan.id, status: 'planned', completedAt: null, completedApptId: null, ...i });
+        for (const i of items?.create ?? []) db.items.push({ id: uid(), treatmentPlanId: plan.id, status: 'planned', completedAt: null, completedApptId: null, invoiceItemId: null, ...i });
         return clone(plan);
       },
       update: async ({ where, data }: any) => { const p = db.plans.find((x: any) => x.id === where.id); Object.assign(p, data); return clone(p); },
@@ -74,7 +74,7 @@ function makeFake() {
       },
       findFirst: async (a: any) => clone(db.items.find((i: any) => match(i, a.where))),
       count: async (a: any) => db.items.filter((i: any) => match(i, a.where)).length,
-      create: async ({ data }: any) => { const i = { id: uid(), status: 'planned', completedAt: null, completedApptId: null, ...data }; db.items.push(i); return clone(i); },
+      create: async ({ data }: any) => { const i = { id: uid(), status: 'planned', completedAt: null, completedApptId: null, invoiceItemId: null, ...data }; db.items.push(i); return clone(i); },
       update: async ({ where, data }: any) => { const i = db.items.find((x: any) => x.id === where.id); Object.assign(i, data); return clone(i); },
       delete: async ({ where }: any) => { db.items.splice(db.items.findIndex((x: any) => x.id === where.id), 1); },
     },

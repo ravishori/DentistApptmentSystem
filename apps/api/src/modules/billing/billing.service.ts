@@ -21,6 +21,9 @@ export interface CreateInvoiceInTxInput {
   dueDate?:       string | Date;
   notes?:         string;
   calc:           ReturnType<typeof calculateInvoice>;
+  /** R-01 Step 4: stored with the invoice by the plan-to-invoice path only (both set or both absent; CHECK invoices_idempotency_pair_chk). Manual invoices pass neither. */
+  idempotencyKey?:     string;
+  requestFingerprint?: string;
   lines: {
     description:     string;
     toothNumber?:    string;
@@ -28,6 +31,9 @@ export interface CreateInvoiceInTxInput {
     unitPrice:       string;
     discountPercent: string;
     lineTotal:       string;
+    /** R-01 Step 4: set by the plan path so the created lines can be matched back to their plan items; the manual path passes neither. */
+    procedureId?:    string | null;
+    sortOrder?:      number;
   }[];
 }
 
@@ -150,6 +156,8 @@ export class BillingService {
         balanceAmount: totalAmount,
         notes:         input.notes,
         status:        'draft',
+        idempotencyKey:     input.idempotencyKey,
+        requestFingerprint: input.requestFingerprint,
         items: { create: input.lines },
       },
       include: {

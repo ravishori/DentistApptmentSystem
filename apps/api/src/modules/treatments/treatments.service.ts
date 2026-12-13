@@ -66,7 +66,8 @@ export class TreatmentsService {
     const items = (plan.items ?? []).map((i: any) => {
       let lineTotal: string | undefined;
       try { lineTotal = paiseToDecimal(lineAmounts(i.quantity, i.unitPrice, i.discountPct).net); } catch { /* leave undefined */ }
-      return { ...i, lineTotal };
+      const { invoiceItem, ...rest } = i;   // R-01: expose only which invoice an item was billed on
+      return { ...rest, lineTotal, invoiceId: invoiceItem?.invoice?.id ?? null, invoiceNumber: invoiceItem?.invoice?.invoiceNumber ?? null, invoiceStatus: invoiceItem?.invoice?.status ?? null };
     });
     const live = items.filter((i: any) => i.status !== 'cancelled');
     const done = live.filter((i: any) => i.status === 'completed').length;
@@ -122,7 +123,7 @@ export class TreatmentsService {
     const plan = await db.treatmentPlan.findFirst({
       where: { id, clinicId },
       include: {
-        items: { orderBy: { sortOrder: 'asc' }, include: { procedure: { select: { id: true, name: true, code: true, category: true } } } },
+        items: { orderBy: { sortOrder: 'asc' }, include: { procedure: { select: { id: true, name: true, code: true, category: true } }, invoiceItem: { select: { invoice: { select: { id: true, invoiceNumber: true, status: true } } } } } },
         patient: PATIENT, dentist: PERSON,
       },
     });
@@ -226,6 +227,17 @@ export class TreatmentsService {
         throw new BadRequestException(`Status "${to}" is set automatically as items are completed`);
       }
       if (!PLAN_TRANSITIONS[from]?.includes(to)) throw new BadRequestException(`Cannot change a ${from} plan to ${to}`);
+      if (to === S.CANCELLED) {
+        // R-01 (D-13, v1.6 section 14.4): a plan with invoiced items is never cancelled and nothing is unlinked or deleted.
+        const linked = await tx.treatmentPlanItem.findMany({
+          where: { treatmentPlanId: id, invoiceItemId: { not: null } },
+          select: { invoiceItem: { select: { invoice: { select: { invoiceNumber: true } } } } },
+        });
+        if (linked.length) {
+          const numbers = [...new Set(linked.map((l) => l.invoiceItem?.invoice?.invoiceNumber).filter((n): n is string => !!n))].sort();
+          throw new ConflictException(`plan_has_invoiced_items: ${linked.length} item(s) are invoiced on ${numbers.slice(0, 5).join(', ')}${numbers.length > 5 ? ' and more' : ''}; cancel those invoices first`);
+        }
+      }
       const now = new Date();
       const data: Record<string, unknown> = { status: to };
       const meta: Record<string, unknown> = { from, to };
