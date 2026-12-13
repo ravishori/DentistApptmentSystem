@@ -63,8 +63,47 @@ describe('plans:invoice five-role matrix', () => {
   });
 });
 
+/** R-01 Step 5A (v1.8 5.3, D-16, D-28): plans:reconcile. Route declaration for the explicit release and reconciliation routes: plans:read AND plans:reconcile. */
+class ReconcileProbe { @RequirePermission('plans:read', 'plans:reconcile') reconcile() { return 'ok'; } }
+const runReconcile = (role?: UserRole | string) => {
+  const ctx: any = { getHandler: () => (ReconcileProbe.prototype as any).reconcile, getClass: () => ReconcileProbe, switchToHttp: () => ({ getRequest: () => ({ user: role ? { role } : undefined }) }) };
+  try { return guard.canActivate(ctx) ? 200 : 403; } catch (e) { if (e instanceof ForbiddenException) return 403; throw e; }
+};
+describe('plans:reconcile five-role matrix (D-16, D-28)', () => {
+  it.each([
+    [UserRole.dentist, true, 200],
+    [UserRole.clinic_admin, true, 200],
+    [UserRole.receptionist, false, 403],
+    [UserRole.super_admin, false, 403],
+    [UserRole.assistant, false, 403],
+  ])('%s: holds plans:reconcile = %p; reconcile route %p', (role, holds, status) => {
+    expect(roleHasPermission(role, 'plans:reconcile')).toBe(holds);
+    expect(runReconcile(role)).toBe(status);
+  });
+  it('no user, an unknown role and an empty role are 403', () => {
+    expect(runReconcile(undefined)).toBe(403); expect(runReconcile('nobody')).toBe(403); expect(runReconcile('')).toBe(403);
+  });
+  it('it is clinical: administrators hold it only through the explicit grant; plans:invoice and billing:write never imply it', () => {
+    expect(CLINICAL_PERMISSIONS).toContain('plans:reconcile');
+    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toContain('plans:reconcile');
+    expect(ADMIN_CLINICAL_GRANTS.super_admin).not.toContain('plans:reconcile');
+    expect(roleHasPermission(UserRole.receptionist, 'plans:invoice')).toBe(true);
+    expect(roleHasPermission(UserRole.receptionist, 'billing:write')).toBe(true);
+    expect(roleHasPermission(UserRole.receptionist, 'plans:reconcile')).toBe(false);
+  });
+  it('removing the administrator grant denies the route while plans:invoice still works', () => {
+    const saved = [...ADMIN_CLINICAL_GRANTS.clinic_admin];
+    try {
+      ADMIN_CLINICAL_GRANTS.clinic_admin.length = 0; ADMIN_CLINICAL_GRANTS.clinic_admin.push('plans:read', 'plans:invoice');
+      expect(runReconcile(UserRole.clinic_admin)).toBe(403);
+      expect(run('invoice', UserRole.clinic_admin)).toBe(200);
+    } finally { ADMIN_CLINICAL_GRANTS.clinic_admin.length = 0; ADMIN_CLINICAL_GRANTS.clinic_admin.push(...saved); }
+    expect(runReconcile(UserRole.clinic_admin)).toBe(200);
+  });
+});
+
 describe('existing permissions and unrelated role behaviour are unchanged', () => {
-  const without = (set: Set<string>) => Array.from(set).filter((p) => p !== 'plans:invoice').sort();
+  const without = (set: Set<string>) => Array.from(set).filter((p) => p !== 'plans:invoice' && p !== 'plans:reconcile').sort();
   it('dentist keeps exactly its previous permissions plus plans:invoice (billing:read only; no billing:write)', () => {
     expect(without(ROLE_PERMISSIONS.dentist)).toEqual(['analytics:read', 'appointments:read', 'appointments:write', 'billing:read', 'clinicaldocs:write', 'documents:write', 'patients:read', 'plans:read', 'plans:write', 'treatments:read', 'treatments:write', 'whatsapp:read', 'whatsapp:send']);
     expect(roleHasPermission(UserRole.dentist, 'billing:write')).toBe(false);
@@ -74,8 +113,8 @@ describe('existing permissions and unrelated role behaviour are unchanged', () =
     expect(roleHasPermission(UserRole.receptionist, 'plans:write')).toBe(false);
     expect(Array.from(ROLE_PERMISSIONS.receptionist).filter((p) => p.startsWith('treatments:'))).toEqual([]);
   });
-  it('administrators gain exactly one clinical permission; they still hold no plans:write and no treatments:*', () => {
-    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual(['plans:read', 'plans:invoice']);
+  it('administrators gain exactly two clinical permissions (plans:invoice, plans:reconcile); they still hold no plans:write and no treatments:*', () => {
+    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual(['plans:read', 'plans:invoice', 'plans:reconcile']);
     expect(ADMIN_CLINICAL_GRANTS.super_admin).toEqual([]);
     for (const p of ['plans:write', 'treatments:read', 'treatments:write', 'clinicaldocs:write'] as const) expect(roleHasPermission(UserRole.clinic_admin, p)).toBe(false);
   });

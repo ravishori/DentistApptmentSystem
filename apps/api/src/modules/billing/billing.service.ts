@@ -1,5 +1,5 @@
 import {
-  Injectable, NotFoundException, BadRequestException,
+  Injectable, NotFoundException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -278,7 +278,21 @@ export class BillingService {
 
   // ── Cancel invoice ────────────────────────────────────────────────────────
 
-  async cancel(clinicId: string, invoiceId: string) {
-    return this.ledger.cancelInvoice(clinicId, invoiceId);
+  async cancel(clinicId: string, invoiceId: string, actorId: string | null = null) {
+    try {
+      return await this.ledger.cancelInvoice(clinicId, invoiceId, actorId);
+    } catch (e) {
+      // D-30: a lock timeout (SQLSTATE 55P03, including when Prisma wraps it) on the cancellation path is a retryable 409. Mapped here only; the global classifier is untouched.
+      const code = e instanceof Prisma.PrismaClientKnownRequestError ? String((e.meta as { code?: unknown } | undefined)?.code ?? /Code:\s*`?(\w{5})/.exec(e.message)?.[1] ?? '') : '';
+      // R-01 G-1 / D1: a real deadlock (SQLSTATE 40P01) is retryable too. Prisma surfaces it as PrismaClientUnknownRequestError whose SQLSTATE is only inside the message text
+      // (`code: "40P01"`), so it is matched there as well as in meta.code. Cancellation path only; no retry is attempted and the transaction has already rolled back.
+      if (code === '40P01' || (e instanceof Error && /\b40P01\b|deadlock detected/i.test(e.message))) {
+        throw new ConflictException('invoice_busy: the invoice was being updated by another request at the same moment; nothing was changed, retry shortly');
+      }
+      if (code === '55P03' || (e instanceof Error && /lock timeout|55P03/i.test(e.message))) {
+        throw new ConflictException('invoice_busy: the invoice is being updated by another request; nothing was changed, retry shortly');
+      }
+      throw e;
+    }
   }
 }

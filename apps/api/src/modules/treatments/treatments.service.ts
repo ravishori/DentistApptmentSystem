@@ -307,6 +307,12 @@ export class TreatmentsService {
 
   async removeItem(clinicId: string, user: AuthenticatedUser, id: string, itemId: string, reasonIn?: string) {
     await this.prisma.$transaction(async (tx) => {
+      // R-01 G-1 / D2: the status settle below updates the plan row a second time in this transaction, which makes PostgreSQL re-check the plan's foreign key to the patient and take a
+      // key-share lock on that patient row AFTER the plan lock. Plan invoicing and invoice cancellation lock the patient first (section 7.2), so that order deadlocked. Take the same
+      // patient lock FIRST here (FOR KEY SHARE: the weakest mode that conflicts with their FOR UPDATE, and it does not block other plan work). patient_id never changes, so the unlocked read is safe.
+      const owner = await tx.treatmentPlan.findFirst({ where: { id, clinicId }, select: { patientId: true } });
+      if (!owner) throw new NotFoundException('Treatment plan not found');
+      await tx.$queryRaw`SELECT id FROM patients WHERE id = ${owner.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR KEY SHARE`;
       const plan = await this.lockPlan(tx, clinicId, id);
       this.editable(plan);
       const item = await tx.treatmentPlanItem.findFirst({ where: { id: itemId, treatmentPlanId: id } });

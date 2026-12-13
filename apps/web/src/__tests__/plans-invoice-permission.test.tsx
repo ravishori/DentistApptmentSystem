@@ -5,6 +5,18 @@
  */
 import { hasPermission, ROLE_PERMISSIONS, CLINICAL_PERMISSIONS, ADMIN_CLINICAL_GRANTS } from '@/lib/permissions';
 
+describe('plans:reconcile web mirror (five roles; D-16, D-28)', () => {
+  it.each([['dentist', true], ['clinic_admin', true], ['receptionist', false], ['super_admin', false], ['assistant', false]])('%s → plans:reconcile = %p', (role, expected) => {
+    expect(hasPermission(role, 'plans:reconcile')).toBe(expected);
+  });
+  it('unknown, empty and missing roles hold nothing; it is clinical with the single administrator grant', () => {
+    for (const r of ['nobody', '', null, undefined]) expect(hasPermission(r as never, 'plans:reconcile')).toBe(false);
+    expect(CLINICAL_PERMISSIONS).toContain('plans:reconcile');
+    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toContain('plans:reconcile');
+    expect(ADMIN_CLINICAL_GRANTS.super_admin).toEqual([]);
+  });
+});
+
 describe('plans:invoice web mirror (five roles)', () => {
   it.each([
     ['dentist', true],
@@ -22,7 +34,7 @@ describe('plans:invoice web mirror (five roles)', () => {
 
   it('it is clinical: administrators hold it only through the explicit grant, and super_admin has none', () => {
     expect(CLINICAL_PERMISSIONS).toContain('plans:invoice');
-    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual(['plans:read', 'plans:invoice']);
+    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual(['plans:read', 'plans:invoice', 'plans:reconcile']);
     expect(ADMIN_CLINICAL_GRANTS.super_admin).toEqual([]);
     expect(hasPermission('super_admin', 'billing:write')).toBe(true);     // billing:write does not imply plans:invoice
     expect(hasPermission('super_admin', 'plans:invoice')).toBe(false);
