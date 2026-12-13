@@ -712,11 +712,13 @@ model TreatmentPlanItem {
   completedById   String?         @map("completed_by_id") @db.Uuid // WP-TP-1: staff member who completed the procedure
   completedApptId String?         @map("completed_appt_id") @db.Uuid
   sortOrder       Int             @default(0) @map("sort_order")
+  invoiceItemId   String?         @unique(map: "treatment_plan_items_invoice_item_id_key") @map("invoice_item_id") @db.Uuid // R-01: the invoice line this completed item was billed on (at most one, both ways)
 
   treatmentPlan TreatmentPlan @relation(fields: [treatmentPlanId], references: [id], onDelete: Cascade)
   procedure     Procedure?    @relation(fields: [procedureId], references: [id])
   completedAppt Appointment?  @relation(fields: [completedApptId], references: [id])
   completedBy   User?         @relation("ItemCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  invoiceItem   InvoiceItem?  @relation(fields: [invoiceItemId], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "treatment_plan_items_invoice_item_id_fkey")
 
   @@index([treatmentPlanId])
   @@map("treatment_plan_items")
@@ -791,6 +793,8 @@ model Invoice {
   packageEnrollmentId String?   @map("package_enrollment_id") @db.Uuid
   insuranceClaimId    String?   @map("insurance_claim_id")    @db.Uuid
   notes           String?
+  idempotencyKey      String?       @map("idempotency_key") // R-01: client Idempotency-Key of the plan-to-invoice request (NULL for manual invoices)
+  requestFingerprint  String?       @map("request_fingerprint") // R-01: SHA-256 hex of the canonical request; set together with idempotencyKey (CHECK in the migration)
   terms           String?
   razorpayOrderId String?       @map("razorpay_order_id")
   paymentLink     String?       @map("payment_link")
@@ -815,6 +819,7 @@ model Invoice {
   insuranceClaim     InsuranceClaim?     @relation(fields: [insuranceClaimId], references: [id])
 
   @@unique([clinicId, invoiceNumber])
+  @@unique([clinicId, idempotencyKey], map: "invoices_clinic_id_idempotency_key_key")
   @@index([clinicId])
   @@index([clinicId, patientId])
   @@index([clinicId, status])
@@ -842,6 +847,7 @@ model InvoiceItem {
   invoice   Invoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   treatment Treatment? @relation(fields: [treatmentId], references: [id])
   procedure Procedure? @relation(fields: [procedureId], references: [id])
+  treatmentPlanItem TreatmentPlanItem?
 
   @@index([invoiceId])
   @@map("invoice_items")
