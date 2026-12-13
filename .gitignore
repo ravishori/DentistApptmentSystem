@@ -33,6 +33,10 @@ Thumbs.db
 
 # local business documents (not part of the codebase)
 *.docx
+# Phase 1 governance companions (DE-P1-DOC-REMEDIATION-01); the general *.docx rule above stays in force
+!docs/project/DE-P1-ODR-001_Phase1_Owner_Decision_Register_v1.2.docx
+!docs/project/DE-P1-TDS-001_Phase1_Technical_Design_Specifications_v1.2.docx
+!docs/project/DE-P1-CFR-001_Phase1_Conflict_Register_v1.0.docx
 BRD*.txt
 
 # local development secrets + disposable local DB data (never commit)
