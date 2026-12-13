@@ -323,6 +323,7 @@ model Clinic {
   subscriptions      ClinicSubscription[]
   users              User[]
   staffInvitations   StaffInvitation[]
+  invoiceCounters    InvoiceCounter[]
   patients           Patient[]
   familyGroups       FamilyGroup[]
   slots              AppointmentSlot[]
@@ -1518,7 +1519,7 @@ model AppErrorLog {
 /// E1: single-use, time-limited staff invitation. Only the SHA-256 hash of the token is stored. At most one OPEN invitation
 /// (consumed_at and revoked_at both null) per user is enforced by a partial unique index that exists in SQL only (Prisma cannot express it).
 model StaffInvitation {
-  id          String    @id @default(uuid()) @db.Uuid
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clinicId    String    @map("clinic_id") @db.Uuid
   userId      String    @map("user_id") @db.Uuid
   tokenHash   String    @unique @map("token_hash")
@@ -1530,12 +1531,12 @@ model StaffInvitation {
   lastSentAt  DateTime? @map("last_sent_at") @db.Timestamptz(6)
   sendCount   Int       @default(0) @map("send_count")
 
-  clinic    Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
-  user      User   @relation("InvitedStaff", fields: [clinicId, userId], references: [clinicId, id], onDelete: Cascade)
-  createdBy User?  @relation("InvitationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  clinic    Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user      User   @relation("InvitedStaff", fields: [clinicId, userId], references: [clinicId, id], onDelete: Cascade, onUpdate: NoAction, map: "staff_invitations_user_fk")
+  createdBy User?  @relation("InvitationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
-  @@index([clinicId, userId])
-  @@index([expiresAt])
+  @@index([clinicId, userId], map: "staff_invitations_clinic_user_idx")
+  @@index([expiresAt], map: "staff_invitations_expires_idx")
   @@map("staff_invitations")
 }
 
@@ -1544,6 +1545,8 @@ model InvoiceCounter {
   clinicId   String @map("clinic_id") @db.Uuid
   year       Int    @db.SmallInt
   lastNumber Int    @default(0) @map("last_number")
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@id([clinicId, year])
   @@map("invoice_counters")
