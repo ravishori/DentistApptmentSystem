@@ -13,6 +13,24 @@ import { BillingActor, assertBillingActor, invoiceOwnerScope } from './billing-p
 import { calculateInvoice } from './invoice-calculation';
 import { MoneyError, basisPointsToDecimal, paiseToDecimal } from '../../common/money';
 
+/** Prepared, validated input for `BillingService.createInvoiceInTx`. */
+export interface CreateInvoiceInTxInput {
+  patientId:      string;
+  appointmentId?: string | null;
+  dentistId:      string | null;
+  dueDate?:       string | Date;
+  notes?:         string;
+  calc:           ReturnType<typeof calculateInvoice>;
+  lines: {
+    description:     string;
+    toothNumber?:    string;
+    quantity:        number;
+    unitPrice:       string;
+    discountPercent: string;
+    lineTotal:       string;
+  }[];
+}
+
 @Injectable()
 export class BillingService {
 
@@ -77,58 +95,76 @@ export class BillingService {
       discountPercent: basisPointsToDecimal(calc.lines[i].discountBp),
       lineTotal:       dec(calc.lines[i].lineTotalPaise),
     }));
-    const totalAmount = dec(calc.totalPaise);
 
     // WP-BILL-2A: invoice header, line items, the patient's outstanding balance and the invoice number are ONE transaction: all succeed or none do.
-    // The patient row is locked (tenant-scoped) first, so concurrent invoices for one patient serialise their balance updates; the counter upsert
-    // then serialises numbering per clinic. Lock order is always patient -> counter; payments lock invoice -> patient, and a new invoice is invisible
-    // to them until commit, so no cycle exists.
-    return this.prisma.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<{ id: string }[]>(
-        Prisma.sql`SELECT id FROM patients WHERE id = ${dto.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR UPDATE`,
-      );
-      if (locked.length === 0) throw new NotFoundException('Patient not found');
+    // The transaction body is `createInvoiceInTx` (R-01 Step 1, DE-R01-TDS-001 v1.6 section 14.2), shared with the future plan-to-invoice path.
+    return this.prisma.$transaction((tx) => this.createInvoiceInTx(tx, clinicId, {
+      patientId:     dto.patientId,
+      appointmentId: dto.appointmentId,
+      dentistId:     ownerId,
+      dueDate:       dto.dueDate,
+      notes:         dto.notes,
+      calc,
+      lines,
+    }));
+  }
 
-      const invoiceNumber = await this.allocateInvoiceNumber(tx, clinicId);
+  /**
+   * Post-validation body of invoice creation, to run INSIDE the caller's transaction (`tx`). Behaviour is exactly that of the former inline body of
+   * `create` (pinned by billing-create-characterisation.spec.ts): the patient row is locked (tenant-scoped) first, so concurrent invoices for one
+   * patient serialise their balance updates; the counter upsert then serialises numbering per clinic; the invoice and lines are inserted; and the
+   * patient's outstanding balance is increased by the total. Lock order is always patient -> counter; payments lock invoice -> patient, and a new
+   * invoice is invisible to them until commit, so no cycle exists. The caller validates the patient, ownership and money input BEFORE opening the
+   * transaction and supplies the prepared `calc` and `lines`.
+   */
+  async createInvoiceInTx(tx: Prisma.TransactionClient, clinicId: string, input: CreateInvoiceInTxInput) {
+    const dec = paiseToDecimal;
+    const totalAmount = dec(input.calc.totalPaise);
 
-      const invoice = await tx.invoice.create({
-        data: {
-          clinicId,
-          invoiceNumber,
-          patientId:      dto.patientId,
-          appointmentId:  dto.appointmentId,
-          dentistId:      ownerId,
-          invoiceDate:    new Date(),
-          dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
-          subtotal:       dec(calc.subtotalPaise),
-          discountPercent: basisPointsToDecimal(calc.discountBp),
-          discountAmount: dec(calc.discountPaise),
-          taxPercent:     basisPointsToDecimal(calc.taxBp),
-          taxAmount:      dec(calc.taxPaise),
-          cgst:           dec(calc.cgstPaise),
-          sgst:           dec(calc.sgstPaise),
-          igst:          '0.00',
-          totalAmount,
-          paidAmount:    '0.00',
-          balanceAmount: totalAmount,
-          notes:         dto.notes,
-          status:        'draft',
-          items: { create: lines },
-        },
-        include: {
-          items:   true,
-          patient: { select: { id: true, fullName: true, phone: true } },
-        },
-      });
+    const locked = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT id FROM patients WHERE id = ${input.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR UPDATE`,
+    );
+    if (locked.length === 0) throw new NotFoundException('Patient not found');
 
-      const bumped = await tx.patient.updateMany({
-        where: { id: dto.patientId, clinicId },
-        data:  { outstandingBalance: { increment: totalAmount } },
-      });
-      if (bumped.count !== 1) throw new NotFoundException('Patient not found');   // rolls the whole transaction back
+    const invoiceNumber = await this.allocateInvoiceNumber(tx, clinicId);
 
-      return invoice;
+    const invoice = await tx.invoice.create({
+      data: {
+        clinicId,
+        invoiceNumber,
+        patientId:      input.patientId,
+        appointmentId:  input.appointmentId,
+        dentistId:      input.dentistId,
+        invoiceDate:    new Date(),
+        dueDate:        input.dueDate ? new Date(input.dueDate) : undefined,
+        subtotal:       dec(input.calc.subtotalPaise),
+        discountPercent: basisPointsToDecimal(input.calc.discountBp),
+        discountAmount: dec(input.calc.discountPaise),
+        taxPercent:     basisPointsToDecimal(input.calc.taxBp),
+        taxAmount:      dec(input.calc.taxPaise),
+        cgst:           dec(input.calc.cgstPaise),
+        sgst:           dec(input.calc.sgstPaise),
+        igst:          '0.00',
+        totalAmount,
+        paidAmount:    '0.00',
+        balanceAmount: totalAmount,
+        notes:         input.notes,
+        status:        'draft',
+        items: { create: input.lines },
+      },
+      include: {
+        items:   true,
+        patient: { select: { id: true, fullName: true, phone: true } },
+      },
     });
+
+    const bumped = await tx.patient.updateMany({
+      where: { id: input.patientId, clinicId },
+      data:  { outstandingBalance: { increment: totalAmount } },
+    });
+    if (bumped.count !== 1) throw new NotFoundException('Patient not found');   // rolls the whole transaction back
+
+    return invoice;
   }
 
   // ── List invoices ─────────────────────────────────────────────────────────

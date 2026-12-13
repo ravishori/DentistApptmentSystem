@@ -19,6 +19,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
     'appointments:read', 'appointments:write',
     'treatments:read',   'treatments:write',
     'plans:read',        'plans:write',
+    'plans:invoice',     // R-01 (v1.6 section 5.1, D-01): own plans only, enforced at the route (D-09); grants no billing write
     'documents:write',   'clinicaldocs:write',
     'billing:read',
     'whatsapp:send',
@@ -30,6 +31,7 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
     'patients:read',     'patients:write',
     'appointments:read', 'appointments:write',
     'plans:read',        // WP-TP-1: receptionists read treatment plans and prices only
+    'plans:invoice',     // R-01 (v1.6 section 5.1, D-01): invoice completed plan items; receptionists still cannot edit plans
     'billing:read',      'billing:write',
     'documents:write',   'clinicaldocs:write',   // front-desk scanning workflow; upload only, reading clinical documents still needs treatments:read
     'whatsapp:send',
@@ -44,10 +46,10 @@ export const ROLE_PERMISSIONS: Record<string, Set<Permission>> = {
  * OWNER DECISION PENDING for EHR/prescriptions: administrators have no access to EHR, visits, diagnoses,
  * prescriptions, allergies or medical history. The only grant is plans:read for clinic_admin (WP-TP-1, owner-approved read-only treatment plans). Add entries only on an explicit owner decision.
  */
-export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write', 'plans:read', 'plans:write'];
+export const CLINICAL_PERMISSIONS: readonly Permission[] = ['treatments:read', 'treatments:write', 'clinicaldocs:write', 'plans:read', 'plans:write', 'plans:invoice'];
 export const ADMIN_CLINICAL_GRANTS: Readonly<Record<string, Permission[]>> = Object.freeze({
   super_admin: [] as Permission[],
-  clinic_admin: ['plans:read'] as Permission[],   // WP-TP-1 (owner-approved): clinic administrators read treatment plans; nothing else clinical
+  clinic_admin: ['plans:read', 'plans:invoice'] as Permission[],   // WP-TP-1 (owner-approved): clinic administrators read treatment plans; R-01 (v1.6 D-01): and invoice completed items; nothing else clinical
 });
 
 /** True when the role holds the permission (owners/admins hold every non-clinical permission; unknown roles hold none). */
