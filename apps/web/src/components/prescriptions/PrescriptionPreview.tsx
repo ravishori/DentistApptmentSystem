@@ -1,6 +1,7 @@
 'use client';
 import React from 'react';
 import { prescriptionsApi } from '@/lib/api';
+import { formatDentist } from '@/lib/utils';
 
 interface Props {
   patientId: string;
@@ -29,7 +30,7 @@ export function PrescriptionPreview({ patientId, prescription: rx }: Props) {
             <p className="text-sm font-semibold text-slate-800">
               Rx# {rx.id.slice(-8).toUpperCase()}
             </p>
-            <p className="text-xs text-slate-500">{issued} · Dr. {rx.dentist?.fullName}</p>
+            <p className="text-xs text-slate-500">{issued} · {formatDentist(rx.dentist?.fullName)}</p>
           </div>
         </div>
         <a

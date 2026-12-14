@@ -6,6 +6,8 @@ import { CacheService } from '../../cache/cache.service';
 import { CreatePatientDto, UpdatePatientDto, SearchPatientsDto } from './dto/patient.dto';
 import { Prisma, BloodGroup as PrismaBloodGroup } from '@prisma/client';
 import { BloodGroup as DtoBloodGroup } from './dto/patient.dto';
+import { invoiceOwnerScope } from '../billing/billing-privacy';
+import { PatientActor, assertPatientActor, isDentistActor, patientAccessScope, ownAppointmentScope } from './patient-privacy';
 
 /** DTO blood groups carry display values ('A+'); the Prisma enum is keyed (A_POS). */
 function toBloodGroup(value?: string): PrismaBloodGroup | undefined {
@@ -88,9 +90,11 @@ export class PatientsService {
 
   // ── List / search ─────────────────────────────────────────────────────────
 
-  async findAll(clinicId: string, dto: SearchPatientsDto) {
+  async findAll(clinicId: string, dto: SearchPatientsDto, actor: PatientActor) {
+    assertPatientActor(actor);
     const { search, city, page = 1, limit = 20 } = dto;
     const skip = (page - 1) * limit;
+    if (isDentistActor(actor)) return this.findAllForDentist(clinicId, actor, search, page, limit, skip);
 
     const where: Prisma.PatientWhereInput = {
       clinicId,
@@ -123,18 +127,48 @@ export class PatientsService {
     return { items, total, page, limit, pages: Math.ceil(total / limit) };
   }
 
+  /**
+   * R2-01c (D3/D4): a dentist searches the clinic directory by NAME only and receives id + name, plus the date of their own
+   * latest appointment with the patient (to tell same-name patients apart). No phone, email, code, opt-in or city.
+   */
+  private async findAllForDentist(clinicId: string, actor: PatientActor, search: string | undefined, page: number, limit: number, skip: number) {
+    const where: Prisma.PatientWhereInput = {
+      clinicId,
+      ...(search && { fullName: { contains: search, mode: 'insensitive' } }),
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.patient.findMany({
+        where,
+        select: {
+          id: true, fullName: true,
+          appointments: { where: { clinicId, dentistId: actor.id }, orderBy: { appointmentDate: 'desc' }, take: 1, select: { appointmentDate: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.patient.count({ where }),
+    ]);
+    const items = rows.map((r) => ({ id: r.id, fullName: r.fullName, lastAppointmentDate: r.appointments[0]?.appointmentDate ?? null }));
+    return { items, total, page, limit, pages: Math.ceil(total / limit) };
+  }
+
   // ── Single patient ────────────────────────────────────────────────────────
 
-  async findOne(clinicId: string, id: string) {
+  async findOne(clinicId: string, id: string, actor: PatientActor) {
+    assertPatientActor(actor);
+    const dentist = isDentistActor(actor);
     const patient = await this.prisma.patient.findFirst({
-      where:   { id, clinicId },
+      where:   { id, clinicId, ...patientAccessScope(clinicId, actor) },
       include: {
         appointments: {
+          where:   { clinicId, ...ownAppointmentScope(actor) },
           orderBy: { appointmentDate: 'desc' },
           take:    10,
           include: { dentist: { select: { fullName: true } } },
         },
         invoices: {
+          where:   { clinicId, ...invoiceOwnerScope(actor) },   // R2-01d (D3): a dentist sees only invoices of their own appointments
           orderBy: { createdAt: 'desc' },
           take:    10,
           select:  { id: true, invoiceNumber: true, totalAmount: true, status: true, createdAt: true },
@@ -146,9 +180,11 @@ export class PatientsService {
               select: {
                 headPatientId: true,
                 members: {
+                  // a dentist sees only family members who are also their own patients, without contact data
+                  ...(dentist && { where: { patient: patientAccessScope(clinicId, actor) } }),
                   select: {
                     relationship: true,
-                    patient: { select: { id: true, fullName: true, phone: true } },
+                    patient: { select: dentist ? { id: true, fullName: true } : { id: true, fullName: true, phone: true } },
                   },
                 },
               },
@@ -159,6 +195,8 @@ export class PatientsService {
     });
 
     if (!patient) throw new NotFoundException('Patient not found');
+    // R2-01d (D5): the clinic-wide outstanding balance cannot be attributed to one dentist
+    if (dentist) { const { outstandingBalance: _omit, ...rest } = patient as any; return rest as typeof patient; }
     return patient;
   }
 
@@ -188,9 +226,11 @@ export class PatientsService {
 
   // ── Family ────────────────────────────────────────────────────────────────
 
-  async getFamily(clinicId: string, patientId: string) {
+  async getFamily(clinicId: string, patientId: string, actor: PatientActor) {
+    assertPatientActor(actor);
+    const dentist = isDentistActor(actor);
     const patient = await this.prisma.patient.findFirst({
-      where: { id: patientId, clinicId },
+      where: { id: patientId, clinicId, ...patientAccessScope(clinicId, actor) },
     });
     if (!patient) throw new NotFoundException('Patient not found');
 
@@ -200,11 +240,11 @@ export class PatientsService {
     if (!membership) return [];
 
     const members = await this.prisma.patientFamilyMember.findMany({
-      where:  { clinicId, groupId: membership.groupId },
+      where:  { clinicId, groupId: membership.groupId, ...(dentist && { patient: patientAccessScope(clinicId, actor) }) },
       select: {
         relationship: true,
         group:   { select: { headPatientId: true } },
-        patient: { select: { id: true, fullName: true, phone: true, dateOfBirth: true, gender: true } },
+        patient: { select: dentist ? { id: true, fullName: true } : { id: true, fullName: true, phone: true, dateOfBirth: true, gender: true } },
       },
     });
     return members.map((m) => ({
@@ -257,15 +297,16 @@ export class PatientsService {
 
   // ── Timeline (appointment + invoice combined) ─────────────────────────────
 
-  async getTimeline(clinicId: string, patientId: string) {
+  async getTimeline(clinicId: string, patientId: string, actor: PatientActor) {
+    assertPatientActor(actor);
     const patient = await this.prisma.patient.findFirst({
-      where: { id: patientId, clinicId },
+      where: { id: patientId, clinicId, ...patientAccessScope(clinicId, actor) },
     });
     if (!patient) throw new NotFoundException('Patient not found');
 
     const [appointments, invoices] = await Promise.all([
       this.prisma.appointment.findMany({
-        where:   { clinicId, patientId },
+        where:   { clinicId, patientId, ...ownAppointmentScope(actor) },
         orderBy: { appointmentDate: 'desc' },
         include: {
           dentist:    { select: { fullName: true } },
@@ -273,7 +314,7 @@ export class PatientsService {
         },
       }),
       this.prisma.invoice.findMany({
-        where:   { clinicId, patientId },
+        where:   { clinicId, patientId, ...invoiceOwnerScope(actor) },
         orderBy: { createdAt: 'desc' },
         select:  { id: true, invoiceNumber: true, totalAmount: true, paidAmount: true, status: true, createdAt: true },
       }),

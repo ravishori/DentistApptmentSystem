@@ -80,3 +80,17 @@ export interface SlotRow { id: string; startTime: string; endTime: string; isBoo
 /** A slot is blocked or booked or free; "booked" wins because a booked slot can be neither blocked nor freed here. */
 export const slotState = (s: Pick<SlotRow, 'isBooked' | 'isBlocked'>): SlotState =>
   s.isBooked ? 'booked' : s.isBlocked ? 'blocked' : 'available';
+
+// ── Day-of-visit status workflow (confirm, start, complete, no-show) ─────────────────────────────────────────────
+/** Forward steps staff can take from a status. Mirrors the API's transition table (cancel and reschedule have their own dialogs);
+ *  `appointment-status-workflow.test.tsx` pins this table to the API source so they cannot drift apart silently. */
+export type StatusStep = 'confirmed' | 'in_progress' | 'completed' | 'no_show';
+export const STATUS_STEPS: Record<string, StatusStep[]> = {
+  scheduled: ['confirmed', 'in_progress', 'no_show'],
+  confirmed: ['in_progress', 'no_show'],
+  in_progress: ['completed'],
+};
+export const nextStatusSteps = (status?: string | null): StatusStep[] => STATUS_STEPS[status ?? ''] ?? [];
+export const STATUS_STEP_LABEL: Record<StatusStep, string> = { confirmed: 'Confirm', in_progress: 'Start visit', completed: 'Complete', no_show: 'No-show' };
+/** Marking a no-show is the one forward step that is hard to take back (the API has no way out of it), so it asks first. */
+export const stepNeedsConfirmation = (step: StatusStep) => step === 'no_show';

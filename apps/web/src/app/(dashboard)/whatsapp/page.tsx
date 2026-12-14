@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryBoundary } from '@/components/ui/query-boundary';
 import { ConversationsEmpty, ConversationsList, toConversationRows } from '@/components/whatsapp/conversations';
@@ -77,6 +77,7 @@ const FLOWS = [
 
 // ── Broadcast Modal ────────────────────────────────────────────────────────────
 function BroadcastModal({ onClose }: { onClose: () => void }) {
+  const uid = useId();
   const [audience, setAudience] = useState<'all' | 'inactive_90d' | 'outstanding_balance' | 'custom'>('all');
   const [templateName, setTemplateName] = useState(TEMPLATES[0].name);
   const [sending, setSending] = useState(false);
@@ -109,8 +110,8 @@ function BroadcastModal({ onClose }: { onClose: () => void }) {
         </CardHeader>
         <CardContent className="space-y-4">
           <div>
-            <label className="label">Audience</label>
-            <div className="space-y-2">
+            <span className="label" id={`${uid}-audience`}>Audience</span>
+            <div className="space-y-2" role="radiogroup" aria-labelledby={`${uid}-audience`}>
               {[
                 { value: 'all', label: 'All patients with WhatsApp opt-in', desc: 'Everyone in your CRM' },
                 { value: 'inactive_90d', label: 'Inactive (90+ days)', desc: 'Patients with no visit in 3 months' },
@@ -135,8 +136,9 @@ function BroadcastModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div>
-            <label className="label">Template</label>
+            <label className="label" htmlFor={`${uid}-template`}>Template</label>
             <select
+              id={`${uid}-template`}
               className="input-base w-full"
               value={templateName}
               onChange={(e) => setTemplateName(e.target.value)}

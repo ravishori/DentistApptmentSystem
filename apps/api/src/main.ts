@@ -1,10 +1,10 @@
 import { NestFactory, Reflector } from '@nestjs/core';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
-import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import compression from 'compression';
 import { AppModule } from './app.module';
+import { mountApiDocs } from './config/api-docs';
 import { StructuredLogger, logEvent } from './common/observability/structured-logger';
 import { installProcessHandlers } from './common/observability/process-handlers';
 import { ErrorEmailService } from './common/logger/error-email.service';
@@ -46,26 +46,8 @@ async function bootstrap() {
   }));
 
   // ── Swagger ────────────────────────────────────────────────────────────────
-  const swaggerDoc = new DocumentBuilder()
-    .setTitle('DentalEase API')
-    .setDescription('WhatsApp-first dental clinic automation platform')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .addTag('Auth')
-    .addTag('Clinic')
-    .addTag('Patients')
-    .addTag('Appointments')
-    .addTag('Billing')
-    .addTag('WhatsApp')
-    .addTag('Notifications')
-    .build();
-
-  SwaggerModule.setup(
-    'api/docs',
-    app,
-    SwaggerModule.createDocument(app, swaggerDoc),
-    { swaggerOptions: { persistAuthorization: true } },
-  );
+  // SEC-05A-1: docs only when NODE_ENV is exactly "development" (raw env, not the ConfigService default); see config/api-docs.ts
+  mountApiDocs(app, process.env.NODE_ENV);
 
   const port = config.get<number>('API_PORT') ?? 3001;
   await app.listen(port);

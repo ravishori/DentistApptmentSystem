@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CacheService } from '../../cache/cache.service';
 import { UpdateClinicDto } from './dto/update-clinic.dto';
 import { Prisma } from '@prisma/client';
+import { calendarRanges } from '../../common/calendar-date';
 
 @Injectable()
 export class ClinicService {
@@ -44,8 +45,7 @@ export class ClinicService {
   }
 
   async getStats(clinicId: string) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { today } = calendarRanges();   // appointment_date is a DATE: compare with a UTC calendar date, not local midnight
 
     const [totalPatients, todayAppts, pendingInvoices, activeStaff] = await Promise.all([
       this.prisma.patient.count({ where: { clinicId } }),
@@ -72,11 +72,12 @@ export class ClinicService {
   async getDentists(clinicId: string) {
     return this.prisma.user.findMany({
       where:  { clinicId, isActive: true, role: { in: ['dentist', 'clinic_admin'] } },
-      select: { id: true, fullName: true, role: true, specialization: true, phone: true, email: true },
+      select: { id: true, fullName: true, role: true, specialization: true },   // R2-01c: no staff phone/email in the scheduling directory (admins use GET /clinic/staff)
       orderBy: { fullName: 'asc' },
     });
   }
 
+  /** @deprecated E1: no longer called by the controller (it creates an account that cannot sign in). Use StaffInvitationsService.createStaff. */
   async addStaff(clinicId: string, data: {
     fullName: string; email: string; phone: string;
     role: string; specialization?: string;

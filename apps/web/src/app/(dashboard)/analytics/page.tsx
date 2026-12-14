@@ -296,7 +296,7 @@ function OverviewTab({ trendCount }: { trendCount: number }) {
 function RevenueTab() {
   const { data: access, isLoading } = useRevenueAccess();
   if (isLoading) return <Skeleton className="h-64" />;
-  if (!access?.canView) return <FinancialsRestricted what="Revenue analytics" />;
+  if (!access?.canViewClinicWide) return <FinancialsRestricted what="Revenue analytics" />;
   return <RevenueTabContent canManage={access.canManage} />;
 }
 

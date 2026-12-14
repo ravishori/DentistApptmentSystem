@@ -55,7 +55,7 @@ async function main() {
   if (existing) {
     await prisma.user.update({
       where: { id: existing.id },
-      data:  { passwordHash, role: 'super_admin' as any, isActive: true },
+      data:  { passwordHash, role: 'super_admin' as any, isActive: true, activatedAt: new Date() },
     });
     console.log(`✓  Super admin updated (${email})`);
   } else {
@@ -67,6 +67,7 @@ async function main() {
         passwordHash,
         role:         'super_admin' as any,
         isActive:     true,
+        activatedAt:  new Date(),
       },
     });
     console.log(`✅  Super admin created (${email})`);

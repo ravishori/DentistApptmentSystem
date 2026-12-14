@@ -497,12 +497,13 @@ export class WhatsappService {
     razorpayPaymentId: string;
   }) {
     const [invoice, patient, clinic] = await Promise.all([
-      this.prisma.invoice.findUnique({
-        where: { id: invoiceId },
+      // O-8: defence in depth. The event payload is internal, but the lookups are still pinned to the event's clinic and patient.
+      this.prisma.invoice.findFirst({
+        where: { id: invoiceId, clinicId, patientId },
       }),
 
-      this.prisma.patient.findUnique({
-        where: { id: patientId },
+      this.prisma.patient.findFirst({
+        where: { id: patientId, clinicId },
         select: {
           fullName: true,
           phone: true,
@@ -555,8 +556,8 @@ export class WhatsappService {
     amountRefunded: number;
   }) {
     const [patient, invoice] = await Promise.all([
-      this.prisma.patient.findUnique({
-        where: { id: patientId },
+      this.prisma.patient.findFirst({
+        where: { id: patientId, clinicId },
         select: {
           fullName: true,
           phone: true,
@@ -564,8 +565,8 @@ export class WhatsappService {
         },
       }),
 
-      this.prisma.invoice.findUnique({
-        where: { id: invoiceId },
+      this.prisma.invoice.findFirst({
+        where: { id: invoiceId, clinicId, patientId },
       }),
     ]);
 

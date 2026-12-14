@@ -40,6 +40,20 @@ export class RevenueAccessService {
     return !!stillStaff;
   }
 
+  /**
+   * O-8: CLINIC-WIDE revenue (dashboard money, trends, procedure revenue, billing reports, exports, revenue analytics).
+   * A dentist's grant never reaches this: dentists are limited to figures scoped to their own patients/appointments
+   * (`canView`, used by the own-scope LTV / high-value / performance endpoints). Owners and granted non-dentist staff only.
+   */
+  async canViewClinicWide(viewer: RevenueViewer | undefined | null): Promise<boolean> {
+    if (!viewer?.role || viewer.role === UserRole.dentist) return false;
+    return this.canView(viewer);
+  }
+
+  canViewClinicWideRequest(req: { user?: { id: string; role: UserRole; clinicId: string } }): Promise<boolean> {
+    return this.canViewClinicWide(req.user ? { id: req.user.id, role: req.user.role, clinicId: req.user.clinicId } : null);
+  }
+
   /** Convenience for controllers: evaluate access for the verified user of this request. */
   canViewRequest(req: { user?: { id: string; role: UserRole; clinicId: string } }): Promise<boolean> {
     return this.canView(req.user ? { id: req.user.id, role: req.user.role, clinicId: req.user.clinicId } : null);
@@ -51,7 +65,7 @@ export class RevenueAccessService {
 
   /** Default is HIDDEN: the widget only appears on the dashboard after an authorised user opts in. */
   async showOnDashboard(viewer: RevenueViewer): Promise<boolean> {
-    if (!(await this.canView(viewer))) return false;
+    if (!(await this.canViewClinicWide(viewer))) return false;
     const clinic = await this.prisma.clinic.findUnique({ where: { id: viewer.clinicId }, select: { settings: true } });
     return (clinic?.settings as any)?.dashboardPrefs?.[viewer.id]?.revenueTrend === true;
   }

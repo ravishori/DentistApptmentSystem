@@ -1,0 +1,18 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Minimal placeholder model so prisma generate succeeds. Not touched by the test.
+model ClinicInvoiceCounterProbe {
+  clinicId String @db.Uuid
+  year     Int
+  nextSeq  Int    @default(1) @map("next_seq")
+
+  @@id([clinicId, year])
+  @@map("clinic_invoice_counter_probe")
+}

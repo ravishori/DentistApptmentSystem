@@ -25,10 +25,10 @@ function makeFakes() {
     },
     user: {
       create: async ({ data }: any) => { const u = { id: id('user'), isActive: true, failedLoginCount: 0, lockedUntil: null, ...data }; users.push(u); return u; },
-      findFirst: async ({ where }: any) => {
-        const u = users.find((x) => x.email === where.email && (!where.clinic || clinics.find((c) => c.id === x.clinicId)?.slug === where.clinic.slug));
-        return u ? { ...u, clinic: clinics.find((c) => c.id === u.clinicId) } : null;
-      },
+      // login (S1-A): eligible accounts only (non-empty hash, activated), optional clinic slug, at most `take`
+      findMany: async ({ where, take }: any) => users
+        .filter((x) => x.email === where.email && (where.passwordHash?.not === undefined || x.passwordHash !== where.passwordHash.not) && (where.activatedAt?.not === undefined || (x.activatedAt ?? null) !== where.activatedAt.not) && (!where.clinic || clinics.find((c) => c.id === x.clinicId)?.slug === where.clinic.slug))
+        .slice(0, take ?? 99).map((u) => ({ ...u, clinic: clinics.find((c) => c.id === u.clinicId) })),
       update: async ({ where, data }: any) => Object.assign(users.find((u) => u.id === where.id), data),
     },
     userSession: {
@@ -41,11 +41,13 @@ function makeFakes() {
       },
       update: async ({ where, data }: any) => Object.assign(sessions.find((s) => s.id === where.id), data),
       updateMany: async ({ where, data }: any) => {
+        if (where.id) { const s = sessions.find((q) => q.id === where.id && q.revokedAt === null && q.expiresAt > where.expiresAt.gt); if (!s) return { count: 0 }; Object.assign(s, data); return { count: 1 }; }
         const hit = sessions.filter((s) => s.userId === where.userId && (where.refreshToken === undefined || s.refreshToken === where.refreshToken) && (where.revokedAt !== null || s.revokedAt === null));
         hit.forEach((s) => Object.assign(s, data)); return { count: hit.length };
       },
     },
   };
+  prisma.$transaction = async (fn: (tx: any) => Promise<unknown>) => fn(prisma);   // in-memory: no rollback modelled (the real rollback is covered by the DB-backed spec)
   const blacklist = { revoke: jest.fn(async () => undefined), revokeAllForUser: jest.fn(async () => undefined) };
   const svc = new AuthService(prisma, new JwtService({}), { get: (k: string) => CFG[k] } as any, {} as any, blacklist as any);
   return { svc, clinics, users, sessions, blacklist };

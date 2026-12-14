@@ -111,20 +111,19 @@ describe('patient update: PATCH /patients/:id (the web client no longer uses PUT
     expect(patients.update).not.toHaveBeenCalled();
   });
   it('unauthenticated → 401', async () => { expect((await call('PATCH', `/patients/${PAT}`, { body: { fullName: 'x' } })).status).toBe(401); });
-  it('the update response hides outstandingBalance from roles without billing:read, keeps it for billing roles', async () => {
+  it('SEC-02: an assistant cannot update a patient (403, no service call); billing roles still see outstandingBalance (money redaction itself is covered in patient-financials.spec.ts)', async () => {
     patients.update.mockResolvedValue(row);
     const asst = await call('PATCH', `/patients/${PAT}`, { role: 'assistant', body: { fullName: 'x' } });
-    expect(asst.status).toBe(200);
-    expect(JSON.stringify(asst.json)).not.toContain('outstandingBalance');
-    expect(JSON.stringify(asst.json)).toContain('"financialsRestricted":true');
+    expect(asst.status).toBe(403);
+    expect(patients.update).not.toHaveBeenCalled();
     const rec = await call('PATCH', `/patients/${PAT}`, { role: 'receptionist', body: { fullName: 'x' } });
     expect(JSON.stringify(rec.json)).toContain('"outstandingBalance":777');
   });
-  it('create also hides outstandingBalance from roles without billing:read', async () => {
+  it('SEC-02: an assistant cannot create a patient (403, no service call)', async () => {
     patients.create.mockResolvedValue(row);
     const r = await call('POST', '/patients', { role: 'assistant', body: { fullName: 'A', phone: '+919876543210' } });
-    expect(r.status).toBe(201);
-    expect(JSON.stringify(r.json)).not.toContain('outstandingBalance');
+    expect(r.status).toBe(403);
+    expect(patients.create).not.toHaveBeenCalled();
   });
 });
 
@@ -144,18 +143,17 @@ describe('patient statistics: GET /patients/stats', () => {
       expect(r.json.data ?? r.json).toMatchObject({ total: 10, newThisMonth: 2, active: 4, totalOutstanding: 12345 });
     }
   });
-  it('assistant gets the counts but NO money, with the restricted flag (key removed, not zeroed)', async () => {
+  it('SEC-02: an assistant cannot read patient statistics (403, no service call)', async () => {
     patients.getStats.mockResolvedValue(stats);
     const r = await call('GET', '/patients/stats', { role: 'assistant' });
-    const body = r.json.data ?? r.json;
-    expect(body).toMatchObject({ total: 10, newThisMonth: 2, active: 4, financialsRestricted: true });
-    expect(body).not.toHaveProperty('totalOutstanding');
+    expect(r.status).toBe(403);
+    expect(patients.getStats).not.toHaveBeenCalled();
   });
   it('unauthenticated → 401', async () => { expect((await call('GET', '/patients/stats')).status).toBe(401); });
   it('GET /patients/<uuid> still reaches the detail handler', async () => {
     patients.findOne.mockResolvedValue({ id: PAT });
     expect((await call('GET', `/patients/${PAT}`, { role: 'receptionist' })).status).toBe(200);
-    expect(patients.findOne).toHaveBeenCalledWith(A, PAT);
+    expect(patients.findOne).toHaveBeenCalledWith(A, PAT, expect.objectContaining({ role: 'receptionist' }));   // R2-01c: token actor is handed to the service
   });
 });
 
@@ -165,7 +163,7 @@ describe('appointment reschedule: POST /appointments/:id/reschedule (the web cli
     appts.reschedule.mockResolvedValue({ rescheduled: { id: APPT } });
     const r = await call('POST', `/appointments/${APPT}/reschedule`, { role: 'receptionist', clinic: A, body: payload });
     expect([200, 201]).toContain(r.status);
-    expect(appts.reschedule).toHaveBeenCalledWith(A, APPT, expect.objectContaining(payload), 'u-receptionist');
+    expect(appts.reschedule).toHaveBeenCalledWith(A, APPT, expect.objectContaining(payload), expect.objectContaining({ id: 'u-receptionist', role: 'receptionist' }));
   });
   it('PATCH …/reschedule → 404 (cannot silently succeed)', async () => {
     expect((await call('PATCH', `/appointments/${APPT}/reschedule`, { role: 'receptionist', body: payload })).status).toBe(404);
@@ -205,4 +203,31 @@ describe('notification read-status: PATCH /notifications/read { ids } (per-id ro
     expect(notifications.markAllRead).toHaveBeenCalledWith(A, 'u-receptionist');
   });
   it('unauthenticated → 401', async () => { expect((await call('PATCH', '/notifications/read', { body: { ids: [N1] } })).status).toBe(401); });
+});
+
+describe('notification list: GET /notifications (clinic + caller scoped; default pagination)', () => {
+  const page = { items: [{ id: N1 }, { id: N2 }], total: 2, unread: 1, page: 1, limit: 20 };
+  it('default pagination → service called with (clinicId, userId, 1, 20); response shape passes through', async () => {
+    notifications.findAll.mockResolvedValue(page);
+    const r = await call('GET', '/notifications', { role: 'dentist' });
+    expect(r.status).toBe(200);
+    expect(notifications.findAll).toHaveBeenCalledWith(A, 'u-dentist', 1, 20);
+    expect(r.json).toEqual(page);
+  });
+  it('custom page / limit query params are coerced to numbers and passed through', async () => {
+    notifications.findAll.mockResolvedValue({ ...page, page: 3, limit: 5 });
+    const r = await call('GET', '/notifications?page=3&limit=5', { role: 'receptionist' });
+    expect(r.status).toBe(200);
+    expect(notifications.findAll).toHaveBeenCalledWith(A, 'u-receptionist', 3, 5);
+  });
+  it('different clinic in token → service receives that clinic (tenant scoping from JWT, not body)', async () => {
+    notifications.findAll.mockResolvedValue(page);
+    await call('GET', '/notifications', { role: 'dentist', clinic: B });
+    expect(notifications.findAll).toHaveBeenCalledWith(B, 'u-dentist', 1, 20);
+  });
+  it('unauthenticated → 401, nothing listed', async () => {
+    const r = await call('GET', '/notifications');
+    expect(r.status).toBe(401);
+    expect(notifications.findAll).not.toHaveBeenCalled();
+  });
 });

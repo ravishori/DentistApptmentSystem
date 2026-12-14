@@ -2,6 +2,7 @@ import {
   Injectable, NotFoundException, BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { BillingActor, assertBillingActor, isDentistBilling } from './billing-privacy';
 import {
   CreateTreatmentPackageDto, UpdateTreatmentPackageDto,
   EnrollPatientDto, MarkVisitCompletedDto,
@@ -43,17 +44,19 @@ export class PackagesService {
     });
   }
 
-  async getPackage(clinicId: string, id: string) {
+  async getPackage(clinicId: string, id: string, actor: BillingActor) {
+    assertBillingActor(actor);
+    const dentist = isDentistBilling(actor);   // R2-01d (D4): the catalogue is not patient data; the enrollments inside it are
     const pkg = await this.prisma.treatmentPackage.findFirst({
       where:   { id, clinicId },
       include: {
         items:       { orderBy: { sortOrder: 'asc' } },
-        enrollments: {
+        ...(!dentist && { enrollments: {
           where:   { status: 'active' },
           include: { patient: { select: { id: true, fullName: true, phone: true } } },
           orderBy: { createdAt: 'desc' },
           take: 10,
-        },
+        } }),
       },
     });
     if (!pkg) throw new NotFoundException('Package not found');
@@ -136,7 +139,9 @@ export class PackagesService {
     });
   }
 
-  async listEnrollments(clinicId: string, patientId?: string, status?: string) {
+  async listEnrollments(clinicId: string, patientId?: string, status?: string, actor?: BillingActor) {
+    assertBillingActor(actor);
+    if (isDentistBilling(actor)) return [];   // R2-01d (D4): patient-specific enrollments are hidden from dentists
     return this.prisma.packageEnrollment.findMany({
       where: {
         clinicId,
@@ -151,7 +156,9 @@ export class PackagesService {
     });
   }
 
-  async getEnrollment(clinicId: string, id: string) {
+  async getEnrollment(clinicId: string, id: string, actor: BillingActor) {
+    assertBillingActor(actor);
+    if (isDentistBilling(actor)) throw new NotFoundException('Enrollment not found');   // R2-01d (D4): enrollments have no dentist owner
     const enr = await this.prisma.packageEnrollment.findFirst({
       where:   { id, clinicId },
       include: {

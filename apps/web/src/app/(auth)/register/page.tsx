@@ -136,8 +136,9 @@ export default function RegisterPage() {
 
           <form method="post" onSubmit={handleSubmit(onSubmit)} className="space-y-3.5" noValidate>
             <div>
-              <label className="label">Clinic name</label>
+              <label className="label" htmlFor="reg-clinic">Clinic name</label>
               <Input
+                id="reg-clinic"
                 {...register('clinicName')}
                 placeholder="Smile Dental Bandra"
                 error={!!errors.clinicName}
@@ -146,8 +147,9 @@ export default function RegisterPage() {
             </div>
 
             <div>
-              <label className="label">Your full name</label>
+              <label className="label" htmlFor="reg-owner">Your full name</label>
               <Input
+                id="reg-owner"
                 {...register('ownerName')}
                 placeholder="Dr. Priya Shah"
                 error={!!errors.ownerName}
@@ -156,8 +158,9 @@ export default function RegisterPage() {
             </div>
 
             <div>
-              <label className="label">Email address</label>
+              <label className="label" htmlFor="reg-email">Email address</label>
               <Input
+                id="reg-email"
                 {...register('email')}
                 type="email"
                 placeholder="doctor@clinic.com"
@@ -168,8 +171,9 @@ export default function RegisterPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label">Phone</label>
+                <label className="label" htmlFor="reg-phone">Phone</label>
                 <Input
+                  id="reg-phone"
                   {...register('phone')}
                   placeholder="+919876543210"
                   error={!!errors.phone}
@@ -177,20 +181,21 @@ export default function RegisterPage() {
                 {errors.phone && <p role="alert" className="mt-1 text-xs font-medium text-destructive">{errors.phone.message}</p>}
               </div>
               <div>
-                <label className="label">City</label>
-                <Input {...register('city')} placeholder="Mumbai" />
+                <label className="label" htmlFor="reg-city">City</label>
+                <Input id="reg-city" {...register('city')} placeholder="Mumbai" />
               </div>
             </div>
 
             <div>
-              <label className="label">Password</label>
+              <label className="label" htmlFor="reg-password">Password</label>
               <Input
+                id="reg-password"
                 {...register('password')}
                 type={showPw ? 'text' : 'password'}
                 placeholder="At least 8 characters"
                 error={!!errors.password}
                 iconRight={
-                  <button type="button" onClick={() => setShowPw(!showPw)} className="p-0.5">
+                  <button type="button" onClick={() => setShowPw(!showPw)} className="p-0.5" aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}>
                     {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 }

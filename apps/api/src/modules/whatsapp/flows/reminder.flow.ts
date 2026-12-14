@@ -10,6 +10,7 @@ import { deliverWithFailover, orderFor, rememberIfAmbiguous, ambiguityKey, Deliv
 import dayjs from 'dayjs';
 import { claimReminder, confirmReminder, releaseReminder } from '../../appointments/reminder-claim';
 import { errText } from '../../../common/observability/redaction';
+import { BackgroundFailureReporter } from '../../../common/observability/background-failures';
 
 /**
  * REMINDER FLOW
@@ -36,13 +37,21 @@ export class ReminderFlow {
     private readonly sender:  TwilioSenderService,
     @Optional() private readonly policy?: WhatsappProviderPolicy,
     @Optional() private readonly whatsapp?: WhatsappService,
+    @Optional() private readonly failures?: BackgroundFailureReporter,
   ) {}
+
+  /** Cron ticks run through the shared reporter (fresh correlation id, one critical alert per failing tick, recovery notice). */
+  private cron(job: string, fn: () => Promise<void>): Promise<void> {
+    return this.failures ? this.failures.runCron(job, fn) : fn();
+  }
 
   // ── 48-hour reminder ──────────────────────────────────────────────────────
   // Runs every 30 min. Targets appointments exactly 48h away.
 
   @Cron('0 */30 * * * *', { name: 'reminder-48h' })
-  async dispatch48h(): Promise<void> {
+  dispatch48h(): Promise<void> { return this.cron('reminder-48h', () => this.run48h()); }
+
+  private async run48h(): Promise<void> {
     // Stateless idempotency: each run owns the half-open window [now+48h, now+48h+30min),
     // so an appointment falls in exactly one run. A missed run skips the reminder rather than spamming.
     const windowStart = dayjs().add(48, 'hour');
@@ -87,6 +96,7 @@ export class ReminderFlow {
 
         this.logger.log(`48h reminder sent → appt ${appt.id}`);
       } catch (err) {
+        this.failures?.cronItemFailed('reminder-48h');
         this.logger.error(`48h reminder failed → appt ${appt.id}: ${errText(err)}`);
       }
     }
@@ -96,7 +106,9 @@ export class ReminderFlow {
   // Also includes interactive CONFIRM / RESCHEDULE / CANCEL buttons.
 
   @Cron('15 */30 * * * *', { name: 'reminder-24h' })
-  async dispatch24h(): Promise<void> {
+  dispatch24h(): Promise<void> { return this.cron('reminder-24h', () => this.run24h()); }
+
+  private async run24h(): Promise<void> {
     const tomorrow = dayjs().add(1, 'day').format('YYYY-MM-DD');
 
     const appointments = await this.prisma.appointment.findMany({
@@ -180,6 +192,7 @@ export class ReminderFlow {
       } catch (err) {
         await rememberIfAmbiguous(key, err);   // pin retries to the provider whose outcome is unknown
         await releaseReminder(this.prisma, appt.id, '24h');   // nothing confirmed delivered → retried next tick
+        this.failures?.cronItemFailed('reminder-24h');
         const tried = err instanceof DeliveryError ? err.tried.join(',') : '?';
         this.logger.error(`24h reminder failed (tried: ${tried}) → appt ${appt.id}: ${errText(err)} — will retry`);
       }

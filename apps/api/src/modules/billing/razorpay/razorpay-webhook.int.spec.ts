@@ -8,16 +8,20 @@ jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ payments: { fe
 import * as crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { RazorpayService } from './razorpay.service';
+import { BillingLedgerService } from '../billing-ledger.service';
 import { RazorpayWebhookService } from './razorpay-webhook.service';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 const SECRET = 'whsec_int_test_value';
 
 d('Razorpay webhook on PostgreSQL', () => {
   const prisma = new PrismaClient(url ? { datasources: { db: { url } } } : undefined);
   const config: any = { get: (k: string) => (k === 'razorpay.webhookSecret' ? SECRET : undefined) };
-  const razorpay = new RazorpayService(prisma as any, config, { emit: () => true } as any);
+  const razorpay = new RazorpayService(prisma as any, config, { emit: () => true } as any, new BillingLedgerService(prisma as any));
   const webhook = new RazorpayWebhookService(razorpay, prisma as any);
   const stamp = Date.now();
   let clinicA: string, clinicB: string, patientA: string, invoiceA: string;
@@ -41,6 +45,7 @@ d('Razorpay webhook on PostgreSQL', () => {
   });
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     const mk = (n: string) => prisma.clinic.create({ data: { name: n, slug: `${n}${stamp}`, email: `${n}${stamp}@wh.test` } as any });
     clinicA = (await mk('wha')).id;
     clinicB = (await mk('whb')).id;

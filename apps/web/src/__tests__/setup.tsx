@@ -5,7 +5,7 @@
  */
 jest.mock('@/lib/api', () => {
   const group = () => new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn(() => new Promise(() => undefined))) });
-  return new Proxy({ __esModule: true, TREATMENTS_API_AVAILABLE: false }, { get: (t: any, p: string) => (p in t ? t[p] : group()) });
+  return new Proxy({ __esModule: true, TREATMENTS_API_AVAILABLE: true }, { get: (t: any, p: string) => (p in t ? t[p] : group()) });
 });
 jest.mock('@/lib/auth', () => ({ useAuth: () => ({ user: { id: 'u1', fullName: 'Test Admin', role: 'clinic_admin' }, tenant: { name: 'Test Clinic', plan: 'starter', subStatus: 'trial' }, isLoading: false }) }));
 jest.mock('@/components/layout/header', () => {

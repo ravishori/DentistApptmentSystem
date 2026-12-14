@@ -115,6 +115,16 @@ describe('token validation on a protected route (GET /auth/me)', () => {
     ['truncated token', { token: sign().slice(0, -8) }],
   ])('%s → 401', async (_n, o) => { expect((await me(o as any)).status).toBe(401); });
 
+  it('S1-A: a token whose clinic differs from the current clinic of the user → 401 (and the matching one still works)', async () => {
+    expect((await me({ token: sign({ clinicId: 'some-other-clinic' }) })).status).toBe(401);
+    db.users['u-1'].clinicId = 'moved-to-another-clinic';                     // the user was re-assigned after the token was issued
+    expect((await me({ token: sign() })).status).toBe(401);
+    db.users['u-1'].clinicId = CLINIC; expect((await me({ token: sign() })).status).toBe(200);
+  });
+  it('S1-A: a token without a clinic claim → 401', async () => {
+    const noClaim = jwt.sign({ sub: 'u-1', email: 'u1@x.test', role: 'clinic_admin' }, { secret: SECRET, expiresIn: '15m' });
+    expect((await me({ token: noClaim })).status).toBe(401);
+  });
   it('token signed with a different secret → 401', async () => { expect((await me({ token: sign({}, { secret: 'attacker-secret-attacker-secret-12345' }) })).status).toBe(401); });
   it('expired token → 401', async () => { expect((await me({ token: sign({}, { expiresIn: -30 }) })).status).toBe(401); });
   it('unsigned token (alg=none) → 401', async () => {

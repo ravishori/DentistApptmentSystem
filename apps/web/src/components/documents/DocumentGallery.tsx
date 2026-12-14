@@ -6,22 +6,30 @@ import { DocumentSearchPanel, SearchFilters } from './DocumentSearchPanel';
 import { documentsApi } from '@/lib/api';
 import { useDebounce } from 'use-debounce';
 import { Spinner } from '@/components/ui/spinner';
+import { GalleryNotice } from './gallery-notice';
+import { isAuthzFailure, parseApiError } from '@/lib/api-error';
 
 interface Props {
   patientId:   string;
   initialDocs?: PatientDocument[];
   onTotalChange?: (n: number) => void;
+  /** Holders of documents:write may edit/delete; others get a read-only gallery. */
+  canWrite?: boolean;
+  /** Increment to reload the first page (e.g. after an upload). */
+  refreshKey?: number;
 }
 
 type ViewMode = 'grid' | 'list';
 
-export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props) {
+export function DocumentGallery({ patientId, initialDocs, onTotalChange, canWrite = true, refreshKey = 0 }: Props) {
   const [docs,    setDocs]    = useState<PatientDocument[]>(initialDocs ?? []);
   const [total,   setTotal]   = useState(0);
   const [page,    setPage]    = useState(1);
   const [loading, setLoading] = useState(false);
   const [filters, setFilters] = useState<SearchFilters>({});
   const [view,    setView]    = useState<ViewMode>('grid');
+  const [error,   setError]   = useState<unknown>(undefined);
+  const [rowError, setRowError] = useState('');
 
   const [debouncedFilters] = useDebounce(filters, 350);
 
@@ -32,6 +40,7 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
 
   const fetchDocs = useCallback(async (p: number, f: SearchFilters) => {
     setLoading(true);
+    setError(undefined);
     try {
       const hasFilters = !!(f.q || f.type || f.from || f.to || f.tag);
       const result = hasFilters
@@ -42,11 +51,23 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
       setTotal(result.total);
       onTotalChange?.(result.total);
     } catch (e) {
-      console.error(e);
+      setError(e ?? new Error('Request failed'));
+      // R2-01d: after an authorization failure (403/404) never keep showing previously loaded documents.
+      if (isAuthzFailure(e)) { setDocs([]); setTotal(0); onTotalChange?.(0); }
     } finally {
       setLoading(false);
     }
   }, [patientId, onTotalChange]);
+
+  // O-8 D4: signed links are short-lived bearer URLs. When one fails to load, re-request the list once (at most every 30 s) to get fresh links.
+  const lastRefresh = useRef(0);
+  const refreshLinks = useCallback(() => {
+    const now = Date.now();
+    if (now - lastRefresh.current < 30_000) return;
+    lastRefresh.current = now;
+    setPage(1);
+    void fetchDocs(1, debouncedFilters);
+  }, [fetchDocs, debouncedFilters]);
 
   // Refetch when filters or page changes
   useEffect(() => {
@@ -57,9 +78,19 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
     fetchDocs(page, debouncedFilters);
   }, [page, debouncedFilters, fetchDocs]);
 
+  // Reload the first page when the parent signals a change (a new upload).
+  useEffect(() => {
+    if (refreshKey === 0) return;
+    setPage(1);
+    fetchDocs(1, debouncedFilters);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey]);
+
   const handleDeleted = (id: string) => {
     setDocs(prev => prev.filter(d => d.id !== id));
-    setTotal(t => Math.max(0, t - 1));
+    const next = Math.max(0, total - 1);
+    setTotal(next);
+    onTotalChange?.(next); // keep the page header's file count in step
   };
 
   const handleUpdated = (updated: PatientDocument) =>
@@ -109,23 +140,17 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
         </div>
       </div>
 
-      {/* Empty state */}
-      {!loading && docs.length === 0 && (
-        <div className="text-center py-16 text-slate-400">
-          <svg className="w-14 h-14 mx-auto mb-4 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1}
-              d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
-          </svg>
-          <p className="font-medium">
-            {isSearching ? 'No documents match your search' : 'No documents yet'}
-          </p>
-          {isSearching && (
-            <button onClick={() => setFilters({})} className="mt-2 text-sm text-blue-500 hover:text-blue-600">
-              Clear filters
-            </button>
-          )}
-        </div>
-      )}
+      <GalleryNotice
+        loading={loading}
+        error={error}
+        count={docs.length}
+        isSearching={isSearching}
+        canUpload={canWrite}
+        onRetry={() => fetchDocs(page, debouncedFilters)}
+        onClearFilters={() => setFilters({})}
+      />
+
+      {rowError && <p role="alert" className="text-sm text-red-600">{rowError}</p>}
 
       {/* Grid or list */}
       {docs.length > 0 && (
@@ -137,6 +162,8 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
                 doc={doc}
                 onDeleted={handleDeleted}
                 onUpdated={handleUpdated}
+                canWrite={canWrite}
+                onUrlFailed={refreshLinks}
               />
             ))}
           </div>
@@ -148,6 +175,8 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
                 doc={doc}
                 onDeleted={handleDeleted}
                 onUpdated={handleUpdated}
+                canWrite={canWrite}
+                onError={setRowError}
               />
             ))}
           </div>
@@ -187,8 +216,8 @@ export function DocumentGallery({ patientId, initialDocs, onTotalChange }: Props
 // ── List row variant ───────────────────────────────────────────────────────────
 
 function DocumentListRow({
-  doc, onDeleted, onUpdated,
-}: { doc: PatientDocument; onDeleted: (id: string) => void; onUpdated: (d: PatientDocument) => void }) {
+  doc, onDeleted, canWrite, onError,
+}: { doc: PatientDocument; onDeleted: (id: string) => void; onUpdated: (d: PatientDocument) => void; canWrite: boolean; onError: (m: string) => void }) {
   const meta    = DOC_TYPE_META[doc.type];
   const dateStr = new Date(doc.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
@@ -230,11 +259,18 @@ function DocumentListRow({
               d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
           </svg>
         </a>
-        <button
+        {canWrite && <button
+          type="button"
+          aria-label={`Delete ${doc.fileName}`}
           onClick={async () => {
             if (!confirm(`Delete "${doc.fileName}"?`)) return;
-            await documentsApi.remove(doc.patientId ?? '', doc.id);
-            onDeleted(doc.id);
+            onError('');
+            try {
+              await documentsApi.remove(doc.patientId ?? '', doc.id);
+              onDeleted(doc.id);
+            } catch (err) {
+              onError(parseApiError(err).message);
+            }
           }}
           className="p-1.5 text-slate-400 hover:text-red-600 transition-colors"
           title="Delete"
@@ -243,7 +279,7 @@ function DocumentListRow({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
               d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
           </svg>
-        </button>
+        </button>}
       </div>
     </div>
   );

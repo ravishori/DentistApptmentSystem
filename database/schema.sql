@@ -1,5 +1,11 @@
 -- =============================================================================
--- DentalEase — PostgreSQL Schema
+-- DentalEase — PostgreSQL Schema  (PARTIAL: step 1 of the setup chain)
+-- DO NOT RUN THIS FILE ON ITS OWN. It creates only the 21 base tables; the other 17 tables, several
+-- columns the application needs (e.g. payments.patient_id, invoices.cgst/sgst/igst), the functions,
+-- triggers and materialised views come from the later steps. Install with `database/setup.sql`
+-- (or `prisma migrate deploy`); see database/README.md. After the dated migration
+-- 20261205000000_drop_sync_invoice_paid_trigger there is no payments->invoices trigger; the
+-- application (BillingLedgerService) owns invoice payment state.
 -- Multi-tenant SaaS · India-first · WhatsApp-first
 -- =============================================================================
 
@@ -329,6 +335,7 @@ CREATE TABLE users (
     is_active           BOOLEAN NOT NULL DEFAULT true,
     email_verified      BOOLEAN NOT NULL DEFAULT false,
     last_login_at       TIMESTAMPTZ,
+    activated_at        TIMESTAMPTZ,        -- E1: NULL = invited/pending, cannot sign in
     failed_login_count  SMALLINT NOT NULL DEFAULT 0,
     locked_until        TIMESTAMPTZ,
     refresh_token_hash  TEXT,               -- hashed, not plain
@@ -336,7 +343,8 @@ CREATE TABLE users (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-    CONSTRAINT users_clinic_email_unique UNIQUE (clinic_id, email)
+    CONSTRAINT users_clinic_email_unique UNIQUE (clinic_id, email),
+    CONSTRAINT users_clinic_id_id_key UNIQUE (clinic_id, id)
 );
 COMMENT ON TABLE users IS 'Clinic staff — dentists, receptionists, assistants';
 
@@ -345,6 +353,27 @@ CALL attach_updated_at('users');
 CREATE INDEX idx_users_clinic          ON users(clinic_id);
 CREATE INDEX idx_users_clinic_role     ON users(clinic_id, role) WHERE is_active = true;
 CREATE INDEX idx_users_email           ON users(email);  -- for cross-tenant login lookup
+
+-- E1: single-use staff invitations (token stored as SHA-256 hash only; one OPEN invitation per user)
+CREATE TABLE staff_invitations (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    clinic_id   UUID NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+    user_id     UUID NOT NULL,
+    token_hash  TEXT NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_sent_at TIMESTAMPTZ,
+    send_count  INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT staff_invitations_user_fk FOREIGN KEY (clinic_id, user_id) REFERENCES users (clinic_id, id) ON DELETE CASCADE,
+    CONSTRAINT staff_invitations_state_chk CHECK (NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX staff_invitations_token_hash_key ON staff_invitations (token_hash);
+CREATE UNIQUE INDEX staff_invitations_one_open_per_user ON staff_invitations (user_id) WHERE consumed_at IS NULL AND revoked_at IS NULL;
+CREATE INDEX staff_invitations_clinic_user_idx ON staff_invitations (clinic_id, user_id);
+CREATE INDEX staff_invitations_expires_idx ON staff_invitations (expires_at);
 
 -- Session table (for refresh token rotation)
 CREATE TABLE user_sessions (
@@ -494,15 +523,36 @@ CREATE TABLE appointment_slots (
     clinic_id       UUID NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
     dentist_id      UUID NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
     slot_date       DATE        NOT NULL,
-    start_time      TIME        NOT NULL,
-    end_time        TIME        NOT NULL,
+    -- R-03: canonical type is TEXT ("HH:MM" or "HH:MM:SS"). PG `time` was
+    -- rejected by Prisma Client 5.22 when the Prisma field is `String` (the
+    -- generated client reads it as "1970-01-01 09:30:00 +00:00" and fails
+    -- the String cast). doctor_schedules / doctor_availabilities in
+    -- multi_doctor.sql already use TEXT; this aligns the two canonical
+    -- sources. Format enforced by CHECK below.
+    start_time      TEXT        NOT NULL,
+    end_time        TEXT        NOT NULL,
     is_booked       BOOLEAN     NOT NULL DEFAULT false,
     is_blocked      BOOLEAN     NOT NULL DEFAULT false,
     block_reason    TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT slots_no_overlap UNIQUE (clinic_id, dentist_id, slot_date, start_time),
-    CONSTRAINT slots_time_order CHECK (end_time > start_time)
+    -- Canonical storage is HH:MM:SS (8 chars). Short-form HH:MM is NOT
+    -- accepted at the DB layer because a mixed-format comparison can
+    -- paradoxically make a longer HH:MM:SS value sort higher than an
+    -- HH:MM value representing the same or later clock time (lex order
+    -- on TEXT: '09:00' < '09:00:00' is TRUE). The application services
+    -- accept HH:MM at the DTO boundary and normalise to HH:MM:SS before
+    -- INSERT/UPDATE (appointments.service.ts :: dto.startTime + ':00';
+    -- slots.service.ts :: .format('HH:mm:ss')), so this stricter CHECK
+    -- is purely defensive against direct-SQL paths.
+    CONSTRAINT slots_time_order CHECK (end_time > start_time),
+    CONSTRAINT slots_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    ),
+    CONSTRAINT slots_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    )
 );
 CREATE INDEX idx_slots_dentist_date ON appointment_slots(clinic_id, dentist_id, slot_date);
 CREATE INDEX idx_slots_available    ON appointment_slots(clinic_id, dentist_id, slot_date)
@@ -522,8 +572,9 @@ CREATE TABLE appointments (
 
     -- Schedule
     appointment_date    DATE        NOT NULL,
-    start_time          TIME        NOT NULL,
-    end_time            TIME        NOT NULL,
+    -- R-03: TEXT, not TIME. See appointment_slots above for rationale.
+    start_time          TEXT        NOT NULL,
+    end_time            TEXT        NOT NULL,
 
     -- Classification
     type                appointment_type   NOT NULL DEFAULT 'consultation',
@@ -554,7 +605,18 @@ CREATE TABLE appointments (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT appt_time_order  CHECK (end_time > start_time),
-    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0)
+    CONSTRAINT appt_cost_pos    CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
+    -- R-03: TEXT storage with HH:MM or HH:MM:SS format enforced in-DB.
+    -- Canonical storage is HH:MM:SS (see note on appointment_slots above).
+    -- Short-form HH:MM is NOT accepted at the DB layer; `appt_time_order`
+    -- (above) is a safe lex comparison because every stored value is
+    -- fixed-length 8-char HH:MM:SS.
+    CONSTRAINT appt_start_time_fmt CHECK (
+        start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    ),
+    CONSTRAINT appt_end_time_fmt   CHECK (
+        end_time   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'
+    )
 );
 COMMENT ON TABLE appointments IS 'Bookings — one row per patient visit slot';
 
@@ -733,7 +795,7 @@ CREATE TABLE invoices (
     tax_amt         NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     total_amount    NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     paid_amount     NUMERIC(12,2) NOT NULL DEFAULT 0.00,
-    balance_amount  NUMERIC(12,2) GENERATED ALWAYS AS (total_amount - paid_amount) STORED,
+    balance_amount  NUMERIC(12,2) NOT NULL DEFAULT 0.00,   -- plain column maintained by the application (BillingLedgerService); matches the baseline migration
 
     notes           TEXT,
     terms           TEXT,
@@ -871,35 +933,9 @@ CREATE INDEX idx_pay_invoice   ON payments(invoice_id);
 CREATE INDEX idx_pay_status    ON payments(clinic_id, status);
 CREATE INDEX idx_pay_rzp       ON payments(razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL;
 
--- Keep invoice.paid_amount in sync
-CREATE OR REPLACE FUNCTION sync_invoice_paid()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
-DECLARE
-    v_paid NUMERIC(12,2);
-BEGIN
-    SELECT COALESCE(SUM(amount), 0)
-    INTO v_paid
-    FROM payments
-    WHERE invoice_id = COALESCE(NEW.invoice_id, OLD.invoice_id)
-      AND status = 'success';
-
-    UPDATE invoices
-    SET    paid_amount = v_paid,
-           status = CASE
-               WHEN v_paid <= 0             THEN 'sent'
-               WHEN v_paid < total_amount   THEN 'partially_paid'
-               ELSE                              'paid'
-           END,
-           paid_at = CASE WHEN v_paid >= total_amount THEN NOW() ELSE NULL END
-    WHERE  id = COALESCE(NEW.invoice_id, OLD.invoice_id);
-
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_payments_sync_invoice
-    AFTER INSERT OR UPDATE OF status ON payments
-    FOR EACH ROW EXECUTE FUNCTION sync_invoice_paid();
+-- Invoice payment state (paid_amount, balance_amount, status, paid_at) is maintained by the application
+-- (BillingLedgerService), in one row-locked transaction per payment / refund / cancellation. There is NO payments -> invoices trigger:
+-- the former sync_invoice_paid() trigger was removed by migration 20261205000000_drop_sync_invoice_paid_trigger.
 
 
 -- =============================================================================

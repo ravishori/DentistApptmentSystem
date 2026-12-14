@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clinicMgmtApi } from '@/lib/api';
+import { formatDentist } from '@/lib/utils';
 import { describeApiError } from '@/lib/api-error';
 import { ErrorState } from '@/components/ui/error-state';
 import { StaleNotice } from '@/components/ui/query-boundary';
@@ -238,7 +239,7 @@ export function ChairUtilization({ date: initDate }: Props) {
         >
           <p className="font-semibold">{tooltip.appt.patient?.fullName}</p>
           <p className="text-muted-foreground">{tooltip.appt.startTime} – {tooltip.appt.endTime}</p>
-          <p className="text-muted-foreground">Dr. {tooltip.appt.dentist?.fullName}</p>
+          <p className="text-muted-foreground">{formatDentist(tooltip.appt.dentist?.fullName)}</p>
           <p className="capitalize text-slate-400">{tooltip.appt.type?.replace('_', ' ')}</p>
         </div>
       )}

@@ -1,5 +1,6 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { paymentOutcome, PENDING_PAYMENT_MESSAGE } from '@/lib/payment-outcome';
 import { billingApi } from '@/lib/api';
 
 // Insurance is intentionally excluded from manual-payment choices. Insurance
@@ -38,6 +39,8 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
   const [notes,      setNotes]      = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error,      setError]      = useState('');
+  // One key per submission attempt: a retry or double click re-sends the SAME key (the server records the payment once); a new payment gets a new key.
+  const idemKey = useRef<string>(crypto.randomUUID());
 
   const balance     = Number(invoice.balanceAmount ?? (Number(invoice.totalAmount) - Number(invoice.paidAmount)));
   const paidAmount  = Number(invoice.paidAmount ?? 0);
@@ -58,7 +61,8 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
         transactionRef: txRef || undefined,
         paidAt:         paidAt || undefined,
         notes:          notes || undefined,
-      });
+      }, idemKey.current);
+      idemKey.current = crypto.randomUUID();
       setShowModal(false);
       setAmount(''); setTxRef(''); setPaidAt(''); setNotes('');
       onUpdated?.({ ...invoice, paidAmount: paidAmount + amt, balanceAmount: balance - amt });
@@ -79,8 +83,19 @@ export function PaymentTracker({ invoice, onUpdated }: Props) {
         order_id: order.orderId,
         name:     'DentalEase',
         handler:  async (resp: any) => {
-          await billingApi.verifyPayment({ ...resp, invoiceId: invoice.id });
-          onUpdated?.({ ...invoice, status: 'paid', balanceAmount: 0, paidAmount: totalAmount });
+          // HTTP 200 is not proof of payment: an authorised-but-not-captured payment comes back as { success:false, pending:true } and is NOT booked.
+          // verifyPayment() already unwraps the API envelope, so the payload is passed straight in.
+          let outcome: ReturnType<typeof paymentOutcome> = 'failed';
+          try {
+            outcome = paymentOutcome(await billingApi.verifyPayment({ ...resp, invoiceId: invoice.id }));
+          } catch { /* a rejected verification (HTTP 4xx/5xx or network) is never a payment: handled as 'failed' below */ }
+          if (outcome === 'paid') {
+            onUpdated?.({ ...invoice, status: 'paid', balanceAmount: 0, paidAmount: totalAmount });
+          } else if (outcome === 'pending') {
+            alert(PENDING_PAYMENT_MESSAGE);
+          } else {
+            alert('Payment could not be confirmed. If money was deducted, contact support before paying again.');
+          }
         },
       });
       rzp.open();

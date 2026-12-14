@@ -59,17 +59,14 @@ This reads `database/schema.prisma` and generates the TypeScript client with all
 
 ## Step 5 — Run the database migrations
 
-The SQL migrations were already applied to `dentalease_db` in the previous session. But if you're on a fresh database, run:
+The SQL migrations were already applied to `dentalease_db` in the previous session. But if you're on a fresh, blank database, run the complete setup (schema, billing upgrade, multi-doctor,
+EHR, documents, stored procedures, dated migrations and seed data, in the correct order):
 ```
-psql -U postgres -d dentalease_db -f database/schema.sql
-psql -U postgres -d dentalease_db -f database/billing_upgrade.sql
-psql -U postgres -d dentalease_db -f database/multi_doctor.sql
+psql -U postgres -d dentalease_db -f database/setup.sql
 ```
 
-Seed initial data (clinic, admin user, procedures):
-```
-psql -U postgres -d dentalease_db -f database/seeds.sql
-```
+Do NOT run database/schema.sql (or any single SQL file) on its own: it is only step 1 of the setup chain.
+Alternative for a blank database: `npx prisma migrate deploy --schema=database/schema.prisma` (no seed data).
 
 ---
 

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { UNFLAGGED_PAYMENT_SQL } from '../../billing/reconciliation';
 
 export interface RevenueMonth {
   period:    string;   // YYYY-MM
@@ -50,6 +51,7 @@ export class RevenueAnalyticsService {
                COALESCE(SUM(ABS(amount)) FILTER (WHERE status = 'refunded'), 0)::float AS refunded
         FROM payments
         WHERE clinic_id = ${clinicId}::uuid AND paid_at IS NOT NULL AND paid_at >= ${since}
+          AND ${UNFLAGGED_PAYMENT_SQL}
         GROUP BY TO_CHAR(paid_at, 'YYYY-MM')`),
       this.prisma.$queryRaw<{ period: string; invoiced: number }[]>(Prisma.sql`
         SELECT TO_CHAR(created_at, 'YYYY-MM') AS period,

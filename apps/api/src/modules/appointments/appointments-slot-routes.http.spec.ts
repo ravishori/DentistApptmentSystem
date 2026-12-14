@@ -166,7 +166,7 @@ describe('POST /appointments/:id/reschedule (what the reschedule dialog sends)',
   it('receptionist, dentist and admin may reschedule; clinic and actor come from the token', async () => {
     appts.reschedule.mockResolvedValue({ id: APPT, status: 'scheduled' });
     for (const role of ['receptionist', 'dentist', 'clinic_admin']) expect((await call('POST', `/appointments/${APPT}/reschedule`, { role, body: ok })).status).toBe(201);
-    expect(appts.reschedule).toHaveBeenLastCalledWith(A, APPT, expect.objectContaining(ok), 'u-clinic_admin');
+    expect(appts.reschedule).toHaveBeenLastCalledWith(A, APPT, expect.objectContaining(ok), expect.objectContaining({ id: 'u-clinic_admin', role: 'clinic_admin' }));
   });
   it('assistant → 403, anonymous → 401, nothing moved', async () => {
     expect((await call('POST', `/appointments/${APPT}/reschedule`, { role: 'assistant', body: ok })).status).toBe(403);
@@ -200,7 +200,7 @@ describe('PATCH /appointments/:id/status (cancellation with a reason)', () => {
     appts.updateStatus.mockResolvedValue({ id: APPT, status: 'cancelled' });
     const r = await call('PATCH', `/appointments/${APPT}/status`, { role: 'receptionist', body: { status: 'cancelled', reason: 'Patient called' } });
     expect(r.status).toBe(200);
-    expect(appts.updateStatus).toHaveBeenCalledWith(A, APPT, expect.objectContaining({ status: 'cancelled', reason: 'Patient called' }), 'u-receptionist');
+    expect(appts.updateStatus).toHaveBeenCalledWith(A, APPT, expect.objectContaining({ status: 'cancelled', reason: 'Patient called' }), expect.objectContaining({ id: 'u-receptionist', role: 'receptionist' }));
   });
   it('assistant → 403, anonymous → 401', async () => {
     expect((await call('PATCH', `/appointments/${APPT}/status`, { role: 'assistant', body: { status: 'cancelled', reason: 'abc' } })).status).toBe(403);
@@ -217,5 +217,23 @@ describe('PATCH /appointments/:id/status (cancellation with a reason)', () => {
   it('an invalid transition (e.g. cancelling a completed visit) surfaces as 400 from the API', async () => {
     appts.updateStatus.mockRejectedValueOnce(new BadRequestException('Invalid transition: completed → cancelled'));
     expect((await call('PATCH', `/appointments/${APPT}/status`, { role: 'receptionist', body: { status: 'cancelled', reason: 'abc' } })).status).toBe(400);
+  });
+});
+
+describe('GET /appointments (list contract used by the workspace)', () => {
+  const q = '?startDate=2026-12-07&endDate=2026-12-13&limit=100&dentistId=' + DENT;
+  it.each(['dentist', 'receptionist', 'clinic_admin'])('%s: week query reaches the service with the token clinic and parsed filters', async (role) => {
+    appts.findAll.mockResolvedValue({ items: [], total: 0, page: 1, limit: 100, pages: 0 });
+    const r = await call('GET', `/appointments${q}`, { role });
+    expect(r.status).toBe(200);
+    expect(appts.findAll).toHaveBeenCalledWith(A, expect.objectContaining({ startDate: '2026-12-07', endDate: '2026-12-13', limit: 100, dentistId: DENT }), expect.objectContaining({ role }));
+  });
+  it('limit above 100 is rejected (the web must stay at 100)', async () => {
+    expect((await call('GET', '/appointments?limit=200', { role: 'receptionist' })).status).toBe(400);
+  });
+  it('anonymous is 401 and an assistant is 403 (appointments:read, R2-01b)', async () => {
+    appts.findAll.mockResolvedValue({ items: [], total: 0, page: 1, limit: 100, pages: 0 });
+    expect((await call('GET', `/appointments${q}`, { role: 'assistant' })).status).toBe(403);
+    expect((await call('GET', `/appointments${q}`)).status).toBe(401);
   });
 });

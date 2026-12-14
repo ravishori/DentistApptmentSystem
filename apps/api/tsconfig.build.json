@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "rootDir": "./src", "incremental": false },
-  "exclude": ["node_modules", "dist", "test", "**/*spec.ts", "**/testing/**"]
+  "exclude": ["node_modules", "dist", "test", "**/*spec.ts", "**/testing/**", "**/test-support/**"]
 }

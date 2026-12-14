@@ -2,6 +2,7 @@ import {
   Injectable, NotFoundException, BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { BillingActor, assertBillingActor, isDentistBilling, invoiceOwnerScope } from './billing-privacy';
 import { CreateInsuranceClaimDto, UpdateInsuranceClaimDto } from './dto/insurance.dto';
 
 @Injectable()
@@ -58,10 +59,19 @@ export class InsuranceService {
     return this.prisma.insuranceClaim.update({ where: { id }, data });
   }
 
-  async listClaims(clinicId: string, patientId?: string, status?: string) {
+  /** R2-01d (D3): a claim follows its invoice's owner. The claim only stores `invoiceId`, so the dentist's owned invoice ids come from a scoped invoice query. */
+  private async ownedInvoiceIds(clinicId: string, actor: BillingActor) {
+    const rows = await this.prisma.invoice.findMany({ where: { clinicId, ...invoiceOwnerScope(actor) }, select: { id: true } });
+    return rows.map((r) => r.id);
+  }
+
+  async listClaims(clinicId: string, patientId?: string, status?: string, actor?: BillingActor) {
+    assertBillingActor(actor);
+    const owned = isDentistBilling(actor) ? { invoiceId: { in: await this.ownedInvoiceIds(clinicId, actor) } } : {};
     return this.prisma.insuranceClaim.findMany({
       where: {
         clinicId,
+        ...owned,
         ...(patientId && { patientId }),
         ...(status    && { status: status as any }),
       },
@@ -72,9 +82,11 @@ export class InsuranceService {
     });
   }
 
-  async getClaim(clinicId: string, id: string) {
+  async getClaim(clinicId: string, id: string, actor: BillingActor) {
+    assertBillingActor(actor);
+    const owned = isDentistBilling(actor) ? { invoiceId: { in: await this.ownedInvoiceIds(clinicId, actor) } } : {};
     const claim = await this.prisma.insuranceClaim.findFirst({
-      where:   { id, clinicId },
+      where:   { id, clinicId, ...owned },
       include: {
         patient: { select: { id: true, fullName: true, phone: true, email: true } },
         invoices: { select: { id: true, invoiceNumber: true, totalAmount: true, status: true } },

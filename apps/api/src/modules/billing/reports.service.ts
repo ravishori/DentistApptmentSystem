@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ReportFormat } from './dto/report.dto';
+import { FLAG_PATH, unflaggedPaymentWhere } from './reconciliation';
 
 export interface DailyRevenueRow {
   [key: string]: unknown;
@@ -45,9 +46,11 @@ export class ReportsService {
     to: string,
     format: ReportFormat = ReportFormat.JSON,
   ) {
+    const unflagged = await unflaggedPaymentWhere(this.prisma, clinicId);   // flagged captures are reported separately, not as revenue
     const payments = await this.prisma.payment.findMany({
       where: {
         clinicId,
+        ...unflagged,
         status: 'success',
         paidAt: {
           gte: new Date(from),
@@ -214,17 +217,55 @@ export class ReportsService {
     };
   }
 
+  // ── Reconciliation listing (read-only) ────────────────────────────────────
+  // Captured gateway payments (and refunds of them) that were recorded but NOT applied to an invoice. Excluded from revenue / GST.
+
+  async getReconciliation(clinicId: string, format: ReportFormat = ReportFormat.JSON) {
+    const payments = await this.prisma.payment.findMany({
+      where: { clinicId, gatewayResponse: { path: FLAG_PATH, equals: true } },
+      include: { invoice: { select: { invoiceNumber: true, status: true } }, patient: { select: { fullName: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const rows = payments.map((p) => ({
+      paymentId:         p.id,
+      razorpayPaymentId: p.razorpayPaymentId ?? '',
+      invoiceNumber:     p.invoice?.invoiceNumber ?? '',
+      invoiceStatus:     p.invoice?.status ?? '',
+      patientName:       p.patient?.fullName ?? '',
+      kind:              Number(p.amount) < 0 ? 'refund' : 'capture',
+      amount:            Number(p.amount),
+      reason:            (p.gatewayResponse as any)?.reconciliation?.reason ?? '',
+      recordedAt:        p.createdAt.toISOString(),
+    }));
+    if (format === ReportFormat.CSV) {
+      return this.toCsv(rows, ['paymentId', 'razorpayPaymentId', 'invoiceNumber', 'invoiceStatus', 'patientName', 'kind', 'amount', 'reason', 'recordedAt']);
+    }
+    return { rows, total: Math.round(rows.reduce((t, r) => t + r.amount, 0) * 100) / 100 };
+  }
+
   // ── CSV helper ────────────────────────────────────────────────────────────
 
   private toCsv(rows: Record<string, unknown>[], headers: string[]): string {
-    const escape = (v: unknown) => {
-      const s = String(v ?? '');
-      return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const lines = [headers.join(',')];
     for (const row of rows) {
-      lines.push(headers.map(h => escape(row[h])).join(','));
+      lines.push(headers.map(h => csvCell(row[h])).join(','));
     }
     return lines.join('\n');
   }
+}
+
+// A cell a spreadsheet would read as a formula: first meaningful character is = + - @, ignoring leading whitespace,
+// control and zero-width characters (a bypass such as " =1+1"), or the cell begins with a TAB / CR.
+const FORMULA_START = /^(?:[\t\r]|[\s\u0000-\u001f\u007f ​-‍⁠﻿]*[=+\-@])/;
+
+/**
+ * One CSV field. Numbers (and booleans) are written as-is so negative amounts stay numeric; every TEXT value is untrusted
+ * (patient names, phones, invoice numbers) and is neutralised with a leading apostrophe when a spreadsheet could run it
+ * as a formula, then quoted if it holds a comma, double quote, CR or LF (RFC 4180; quotes doubled). Unicode is untouched.
+ */
+export function csvCell(v: unknown): string {
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  let s = String(v ?? '');
+  if (FORMULA_START.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }

@@ -16,9 +16,12 @@ import { WhatsappProviderPolicy } from '../whatsapp/whatsapp-provider.policy';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { ambiguityStore, InMemoryAmbiguityStore } from '../whatsapp/reminder-delivery';
 import { claimReminder, confirmReminder, releaseReminder, LEASE_MS } from './reminder-claim';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 
 // Throwaway, correctly-shaped credentials (never real)
 const TWILIO = { 'twilio.accountSid': 'AC' + 'a1b2c3d4'.repeat(4), 'twilio.authToken': 'tw_token_' + 'Zx9Qm4'.repeat(3) };
@@ -36,9 +39,23 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
   const stamp = Date.now();
   let clinicId: string, dentistId: string, patientId: string, optedOutId: string, noPhoneId: string, apptId: string;
   const tomorrow = () => new Date(dayjs().add(1, 'day').format('YYYY-MM-DD'));
+  // Deterministic fixtures: tests that derive times from "now" pin Date (Date ONLY, real timers keep Prisma working) to a fixed
+  // mid-day instant, so no fixture can straddle midnight whatever the wall clock is. PIN_NOW is local time, like the flows' dayjs().
+  const PIN_NOW = new Date('2031-06-15T12:00:00');
+  const DATE_ONLY = ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'requestIdleCallback', 'cancelIdleCallback', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] as const;
+  const pinNow = () => jest.useFakeTimers({ now: PIN_NOW, doNotFake: [...DATE_ONLY] });
+  /** end = start + `min` minutes, always strictly later than start (appt_time_order: end_time > start_time), capped at 23:59:59. */
+  const endAfter = (t: string, min = 1) => {
+    const [h, m, sec] = t.split(':').map(Number);
+    const tot = Math.min(h * 60 + m + min, 23 * 60 + 59);
+    const e = `${String(Math.floor(tot / 60)).padStart(2, '0')}:${String(tot % 60).padStart(2, '0')}:${String(sec || 0).padStart(2, '0')}`;
+    return e > t ? e : '23:59:59';
+  };
   const appt = () => prisma.appointment.findUniqueOrThrow({ where: { id: apptId } });
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     clinicId = (await prisma.clinic.create({ data: { name: 'rem', slug: `rem${stamp}`, email: `rem${stamp}@r.test` } as any })).id;
     dentistId = (await prisma.user.create({ data: { clinicId, email: `d${stamp}@r.test`, passwordHash: 'x', fullName: 'Dr R', role: 'dentist' } as any })).id;
     const mk = (n: string, extra: any) => prisma.patient.create({ data: { clinicId, patientCode: `${n}-${stamp}`, fullName: `Pat ${n}`, ...extra } as any });
@@ -240,7 +257,7 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
       it('pins are per appointment: #1 stays on its pinned provider, #2 follows the configured provider', async () => {
         const log: string[] = [];
         await make(BOTH_TWILIO_PRIMARY, 'timeout', 'ok', 0, log).flow.dispatch24h();        // pins appointment #1 to Twilio
-        const other = await mkAppt({ startTime: '11:00:00' });
+        const other = await mkAppt({ startTime: '11:00:00', endTime: '11:30:00' });
         const t = make(BOTH_360_PRIMARY, 'ok', 'ok', 0, log);                                  // configured provider is now 360Dialog
         await t.flow.dispatch24h();
         expect(t.sender.sendTemplate).toHaveBeenCalledTimes(1);                                // #1 → Twilio (pinned, despite 360 being primary)
@@ -278,6 +295,8 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
 
   // ───────────────────────── follow-up: same guarantees ─────────────────────────
   describe('follow-up — pinned provider, failover, concurrency', () => {
+    beforeEach(() => { pinNow(); });
+    afterEach(() => { jest.useRealTimers(); });
     const makeF = (cfg: Record<string, string>, twilio: Outcome = 'ok', d360: Outcome = 'ok', delayMs = 0, log: string[] = []) => {
       const sender: any = {
         fromNumber: '+14155550100',
@@ -296,7 +315,7 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
       return { flow: new FollowupFlow(prisma as any, sender, sessions, policy, wa), sender, wa, sessions, log };
     };
     // Eligible = completed, scheduled end ~30h ago (inside the 24–48h window). updatedAt is deliberately NOT touched.
-    const endedAgo = (hours: number) => { const e = dayjs().subtract(hours, 'hour'); return { appointmentDate: new Date(e.format('YYYY-MM-DD')), startTime: e.subtract(30, 'minute').format('HH:mm:ss'), endTime: e.format('HH:mm:ss') }; };
+    const endedAgo = (hours: number) => { const e = dayjs(PIN_NOW).subtract(hours, 'hour'); return { appointmentDate: new Date(e.format('YYYY-MM-DD')), startTime: e.subtract(30, 'minute').format('HH:mm:ss'), endTime: e.format('HH:mm:ss') }; };
     const makeEligible = (reminderStatus: string = 'sent_2h') =>
       prisma.appointment.update({ where: { id: apptId }, data: { status: 'completed', reminderStatus: reminderStatus as any, ...endedAgo(30) } });
 
@@ -439,7 +458,7 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
       const ids: string[] = [];
       for (const c of cases) {
         ids.push(await mkAppt({
-          appointmentDate: new Date(c.date), startTime: c.time, endTime: c.time,
+          appointmentDate: new Date(c.date), startTime: c.time, endTime: endAfter(c.time),
           status: c.status ?? 'scheduled', reminderStatus: 'sent_24h', patientId: c.patient ?? patientId,
         }));
       }
@@ -512,6 +531,7 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
 
   // ───────────────────────── consent (waOptIn) ─────────────────────────
   describe('consent: nothing is sent without waOptIn (real queries)', () => {
+    afterEach(() => { jest.useRealTimers(); });
     const idle = () => {
       const sender: any = { fromNumber: '+1', sendTemplate: jest.fn(async () => undefined), sendButtons: jest.fn(async () => undefined) };
       const wa: any = { sendReminder24h: jest.fn(async () => ({ status: 'sent' })), sendFollowup: jest.fn(async () => ({ status: 'sent' })) };
@@ -537,7 +557,8 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
     });
     it('follow-up: opted-out patient gets nothing; opted-in control does', async () => {
       await prisma.appointment.deleteMany({ where: { clinicId } });
-      const e = dayjs().subtract(30, 'hour');
+      pinNow();
+      const e = dayjs(PIN_NOW).subtract(30, 'hour');
       const ended = { appointmentDate: new Date(e.format('YYYY-MM-DD')), startTime: e.subtract(30, 'minute').format('HH:mm:ss'), endTime: e.format('HH:mm:ss') };
       await mkAppt({ patientId: optedOutId, status: 'completed', reminderStatus: 'sent_2h', ...ended });
       const none = idle();
@@ -550,7 +571,8 @@ d('scheduled WhatsApp messages on PostgreSQL', () => {
     });
     it('48h reminder: opted-out gets nothing; opted-in control does', async () => {
       await prisma.appointment.deleteMany({ where: { clinicId } });
-      const start = dayjs().add(48, 'hour').add(10, 'minute');            // inside this run\'s [now+48h, now+48h+30m) window
+      pinNow();
+      const start = dayjs(PIN_NOW).add(48, 'hour').add(10, 'minute');            // inside this run\'s [now+48h, now+48h+30m) window
       const when = { appointmentDate: new Date(start.format('YYYY-MM-DD')), startTime: start.format('HH:mm:ss'), endTime: start.add(30, 'minute').format('HH:mm:ss') };
       await mkAppt({ patientId: optedOutId, ...when });
       const none = idle();

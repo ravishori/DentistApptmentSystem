@@ -35,6 +35,9 @@ export default () => ({
     accountSid:      process.env.TWILIO_ACCOUNT_SID,
     authToken:       process.env.TWILIO_AUTH_TOKEN,
     whatsappNumber:  process.env.TWILIO_WHATSAPP_FROM ?? '+14155238886',
+    // Externally visible origin registered as the Twilio webhook URL (e.g. https://api.example.com). Used to rebuild the URL
+    // that Twilio signed. Unset => inbound webhooks are rejected (fail closed). Never derived from request headers.
+    webhookBaseUrl:  process.env.TWILIO_WEBHOOK_BASE_URL,
   },
   encryption: {
     key: process.env.ENCRYPTION_KEY,

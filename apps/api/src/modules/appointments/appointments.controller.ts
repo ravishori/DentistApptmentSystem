@@ -96,6 +96,7 @@ export class AppointmentsController {
   // ── Today's schedule ──────────────────────────────────────────────────────
 
   @Get('today')
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: "Today's appointment schedule" })
   @ApiQuery({ name: 'dentistId', required: false })
   async todaySchedule(
@@ -103,33 +104,35 @@ export class AppointmentsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query('dentistId') dentistId?: string,
   ) {
-    const rows = await this.appointmentsService.todaySchedule(clinicId, dentistId);
+    const rows = await this.appointmentsService.todaySchedule(clinicId, dentistId, user);
     return this.canSeeMoney(user) ? rows : redactAppointments(rows);
   }
 
   // ── List ──────────────────────────────────────────────────────────────────
 
   @Get()
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: 'List / filter appointments (paginated)' })
   async findAll(
     @ClinicId() clinicId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Query() filters: FilterAppointmentsDto,
   ) {
-    const page = await this.appointmentsService.findAll(clinicId, filters);
+    const page = await this.appointmentsService.findAll(clinicId, filters, user);
     return this.canSeeMoney(user) ? page : redactAppointmentPage(page);
   }
 
   // ── Single ────────────────────────────────────────────────────────────────
 
   @Get(':id')
+  @RequirePermission('appointments:read')
   @ApiOperation({ summary: 'Get full appointment detail (treatments + invoice)' })
   async findOne(
     @ClinicId() clinicId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    const appt = await this.appointmentsService.findOne(clinicId, id);
+    const appt = await this.appointmentsService.findOne(clinicId, id, user);
     return this.canSeeMoney(user) ? appt : redactAppointment(appt);
   }
 
@@ -144,7 +147,7 @@ export class AppointmentsController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: BookAppointmentDto,
   ) {
-    const appt = await this.appointmentsService.book(clinicId, user.id, dto);
+    const appt = await this.appointmentsService.book(clinicId, user, dto);
     return this.canSeeMoney(user) ? appt : redactAppointment(appt);
   }
 
@@ -159,7 +162,12 @@ export class AppointmentsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAppointmentStatusDto,
   ) {
-    const appt = await this.appointmentsService.updateStatus(clinicId, id, dto, user.id);
+    // SEC-02: clinical notes are clinical data. Status transitions stay open to appointments:write (front desk); writing
+    // notes needs the clinical write permission (dentist; administrators only if the permission map grants it).
+    if (dto.clinicalNotes !== undefined && !roleHasPermission(user?.role, 'treatments:write')) {
+      throw new ForbiddenException('Writing clinical notes requires the clinical permission (treatments:write)');
+    }
+    const appt = await this.appointmentsService.updateStatus(clinicId, id, dto, user);
     return this.canSeeMoney(user) ? appt : redactAppointment(appt);
   }
 
@@ -174,7 +182,7 @@ export class AppointmentsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RescheduleAppointmentDto,
   ) {
-    const appt = await this.appointmentsService.reschedule(clinicId, id, dto, user.id);
+    const appt = await this.appointmentsService.reschedule(clinicId, id, dto, user);
     return this.canSeeMoney(user) ? appt : redactAppointment(appt);
   }
 }

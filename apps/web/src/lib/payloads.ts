@@ -5,17 +5,19 @@
  * Pure functions, unit tested against the real API DTOs (apps/api/src/web-payload-contract.spec.ts).
  */
 
+import { normalizePhone } from './phone';
+
 const trim = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
 export interface PatientFormValues {
   fullName: string; phone: string; email?: string; dateOfBirth?: string; gender?: string; bloodGroup?: string; address?: string;
 }
 
-/** POST /patients: only non-empty optional fields, lower-case gender, phone without spaces/punctuation. */
-export function buildPatientPayload(form: PatientFormValues) {
+/** POST /patients: only non-empty optional fields, lower-case gender, phone normalised to E.164 (+91 default) when it can be, otherwise without spaces/punctuation. */
+export function buildPatientPayload(form: PatientFormValues, opts: { allowClinical?: boolean } = {}) {
   const out: Record<string, string> = {
     fullName: trim(form.fullName),
-    phone: trim(form.phone).replace(/[\s().-]/g, ''),
+    phone: (() => { const c = normalizePhone(form.phone); return c.ok ? c.value : trim(form.phone).replace(/[\s().-]/g, ''); })(),
   };
   for (const k of ['email', 'dateOfBirth', 'address'] as const) {
     const v = trim(form[k]);
@@ -23,7 +25,8 @@ export function buildPatientPayload(form: PatientFormValues) {
   }
   const gender = trim(form.gender).toLowerCase();
   if (gender) out.gender = gender;
-  const blood = trim(form.bloodGroup);
+  // Clinical data (SEC-02): when the caller says it may not enter clinical fields, they are removed here whatever the form state holds.
+  const blood = opts.allowClinical === false ? '' : trim(form.bloodGroup);
   if (blood) out.bloodGroup = blood;
   return out;
 }

@@ -121,8 +121,9 @@ export default function LoginPage() {
 
           <form method="post" onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
             <div>
-              <label className="label">Email address</label>
+              <label className="label" htmlFor="login-email">Email address</label>
               <Input
+                id="login-email"
                 {...register('email')}
                 type="email"
                 placeholder="doctor@clinic.com"
@@ -133,9 +134,10 @@ export default function LoginPage() {
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="label mb-0">Password</label>
+                <label className="label mb-0" htmlFor="login-password">Password</label>
               </div>
               <Input
+                id="login-password"
                 {...register('password')}
                 type={showPw ? 'text' : 'password'}
                 placeholder="••••••••"

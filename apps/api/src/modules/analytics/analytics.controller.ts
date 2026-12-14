@@ -6,12 +6,14 @@ import { ApiTags, ApiBearerAuth, ApiOperation, ApiQuery } from '@nestjs/swagger'
 import { AnalyticsService } from './analytics.service';
 import { ClinicId } from '../../common/decorators/current-user.decorator';
 import { AppRequest } from '../../common/types/request.types';
-import { RevenueAccessGuard } from './revenue/revenue-access.guard';
+import { RevenueAccessGuard, OwnScopeRevenueGuard } from './revenue/revenue-access.guard';
 import { RevenueAccessService } from './revenue/revenue-access.service';
 import { omitKeys, redactDashboardSummary } from './revenue/financial-redaction';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 
 @ApiTags('Analytics')
 @ApiBearerAuth()
+@RequirePermission('analytics:read')   // R2-01d: every analytics route needs an explicit permission (assistants: 403)
 @Controller({ path: 'analytics', version: '1' })
 export class AnalyticsController {
   constructor(
@@ -24,7 +26,7 @@ export class AnalyticsController {
   async dashboard(@ClinicId() clinicId: string, @Req() req: AppRequest) {
     const summary = await this.svc.getDashboardSummary(clinicId);
     // Monthly revenue and the outstanding balance are private; appointment/patient KPIs are not.
-    return (await this.revenueAccess.canViewRequest(req)) ? summary : redactDashboardSummary(summary);
+    return (await this.revenueAccess.canViewClinicWideRequest(req)) ? summary : redactDashboardSummary(summary);
   }
 
   @Get('revenue/procedures')
@@ -38,15 +40,15 @@ export class AnalyticsController {
     const rows = await this.svc.getRevenuePerProcedure(clinicId, months ? Number(months) : 12);
     // The procedure COUNT feeds the default dashboard for everyone; the revenue figures are private.
     const viewer = { id: req.user.id, role: req.user.role, clinicId: req.user.clinicId };
-    if (await this.revenueAccess.canView(viewer)) return rows;
+    if (await this.revenueAccess.canViewClinicWide(viewer)) return rows;
     return rows.map(({ totalRevenue: _t, avgRevenue: _a, ...rest }: any) => rest);
   }
 
   @Get('patients/ltv')
-  @UseGuards(RevenueAccessGuard)   // patient lifetime value is financial data
+  @UseGuards(OwnScopeRevenueGuard)   // patient lifetime value: own-scope for dentists (service-enforced)
   @ApiOperation({ summary: 'Patient lifetime value — top patients + distribution' })
-  patientLtv(@ClinicId() clinicId: string) {
-    return this.svc.getPatientLTV(clinicId);
+  patientLtv(@ClinicId() clinicId: string, @Req() req: AppRequest) {
+    return this.svc.getPatientLTV(clinicId, req.user);
   }
 
   @Get('appointments/no-show')
@@ -54,9 +56,10 @@ export class AnalyticsController {
   @ApiQuery({ name: 'months', required: false })
   noShowAnalysis(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Query('months') months?: string,
   ) {
-    return this.svc.getNoShowAnalysis(clinicId, months ? Number(months) : 6);
+    return this.svc.getNoShowAnalysis(clinicId, months ? Number(months) : 6, req.user);
   }
 
   @Get('funnel')
@@ -82,7 +85,7 @@ export class AnalyticsController {
     const rows = await this.svc.getTrends(clinicId, period ?? 'monthly', count ? Number(count) : 12);
     // Appointment/patient trends stay available to all staff; the money columns do not.
     const viewer = { id: req.user.id, role: req.user.role, clinicId: req.user.clinicId };
-    if (await this.revenueAccess.canView(viewer)) return rows;
+    if (await this.revenueAccess.canViewClinicWide(viewer)) return rows;
     return rows.map(({ revenue: _revenue, payments: _payments, ...rest }: any) => rest);
   }
 
@@ -94,7 +97,7 @@ export class AnalyticsController {
     @Req() req: AppRequest,
     @Query('months') months?: string,
   ) {
-    const rows = await this.svc.getDentistPerformance(clinicId, months ? Number(months) : 3);
+    const rows = await this.svc.getDentistPerformance(clinicId, months ? Number(months) : 3, req.user);
     // Per-dentist revenue is private; appointment/completion metrics are not.
     return (await this.revenueAccess.canViewRequest(req)) ? rows : omitKeys(rows as any[], ['revenue']);
   }
@@ -109,20 +112,21 @@ export class AnalyticsController {
     @Query('days')  days?:  string,
     @Query('limit') limit?: string,
   ) {
-    const rows = await this.svc.getInactivePatients(clinicId, days ? Number(days) : 90, limit ? Number(limit) : 50);
+    const rows = await this.svc.getInactivePatients(clinicId, days ? Number(days) : 90, limit ? Number(limit) : 50, req.user);
     // Recall lists stay available to all staff; each patient's lifetime value does not.
     return (await this.revenueAccess.canViewRequest(req)) ? rows : omitKeys(rows as any[], ['ltv']);
   }
 
   @Get('patients/high-value')
-  @UseGuards(RevenueAccessGuard)   // ranks patients by lifetime value and balance
+  @UseGuards(OwnScopeRevenueGuard)   // ranks patients by lifetime value: own-scope for dentists (service-enforced)
   @ApiOperation({ summary: 'Predictive: high-value patients by LTV tier' })
   @ApiQuery({ name: 'limit', required: false })
   highValuePatients(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Query('limit') limit?: string,
   ) {
-    return this.svc.getHighValuePatients(clinicId, limit ? Number(limit) : 30);
+    return this.svc.getHighValuePatients(clinicId, limit ? Number(limit) : 30, req.user);
   }
 
   // ── CSV exports ────────────────────────────────────────────────────────────
@@ -142,13 +146,14 @@ export class AnalyticsController {
   }
 
   @Get('export/ltv-csv')
-  @UseGuards(RevenueAccessGuard)
+  @UseGuards(OwnScopeRevenueGuard)
   @ApiOperation({ summary: 'Export patient LTV as CSV' })
   async exportLtvCsv(
     @ClinicId() clinicId: string,
+    @Req() req: AppRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const csv = await this.svc.exportPatientLtvCsv(clinicId);
+    const csv = await this.svc.exportPatientLtvCsv(clinicId, req.user);
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="patient-ltv.csv"');
     return csv;

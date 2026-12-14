@@ -18,9 +18,12 @@ import { HealthService } from './health.service';
 import { MetricsService } from './metrics.service';
 import { RequestContextMiddleware } from './request-context';
 import { setLogSink, StructuredLogger } from './structured-logger';
+import { assertTarget, assertServerIdentity, describeTargetGuard } from '../../test-support/disposable-db';
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+if (url) assertTarget(url);                 // shared guard (src/test-support): refuses anything that is not a local 55432 disposable database, before any test runs
+describeTargetGuard();
 const swapPort = (u: string, port: number) => u.replace(/@([^:/]+):\d+/, `@$1:${port}`);
 
 d('database failures on PostgreSQL', () => {
@@ -30,6 +33,7 @@ d('database failures on PostgreSQL', () => {
   let logs: any[]; let restore: () => void;
 
   beforeAll(async () => {
+    await assertServerIdentity(prisma);
     clinicId = (await prisma.clinic.create({ data: { name: 'eh', slug: `eh${stamp}`, email: `eh${stamp}@e.test` } as any })).id;
     otherPatient = (await prisma.patient.create({ data: { clinicId, patientCode: `EH-${stamp}`, fullName: 'Existing', phone: '+910000009001' } as any })).id;
   });
@@ -146,7 +150,7 @@ d('database failures on PostgreSQL', () => {
 
       @Controller({ path: 'patients', version: '1' })
       class PatientsProbeController {
-        @Get(':id') one(@Param('id', ParseUUIDPipe) id: string) { return svc.findOne(clinicId, id); }
+        @Get(':id') one(@Param('id', ParseUUIDPipe) id: string) { return svc.findOne(clinicId, id, { id: 'probe', role: 'receptionist' }); }
         @Post() create(@Body() dto: any) { return svc.create(clinicId, dto); }
       }
       @Module({ controllers: [PatientsProbeController], providers: [{ provide: MetricsService, useValue: metrics }, { provide: ErrorEmailService, useValue: alerts }, { provide: APP_FILTER, useClass: HttpExceptionFilter }] })

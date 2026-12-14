@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { LogOut, Zap, X } from 'lucide-react';
-import { NAV } from './nav-items';
+import { navFor } from './nav-items';
 import { useAuth } from '@/lib/auth';
 import { getInitials } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -67,7 +67,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
         {/* Navigation */}
         <nav aria-label="Main" className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-          {NAV.map(({ href, label, icon: Icon }) => {
+          {navFor(user?.role).map(({ href, label, icon: Icon }) => {
             const active = pathname === href || pathname.startsWith(href + '/');
             return (
               <Link

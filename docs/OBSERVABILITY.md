@@ -81,6 +81,8 @@ One JSON object per line. Envelope fields: `timestamp`, `level`, `service`, `env
 | `alert.queued` / `alert.smtp_accepted` / `alert.delivery_retry` / `alert.delivery_failed` / `alert.dropped` / `alert.disabled` | Alert lifecycle (see §5) |
 | `health.database_down`, `health.cache_down`, `health.recovered` | Probe results |
 | `process.unhandled_rejection`, `process.uncaught_exception` | Outside any request |
+| `queue.job_failed` / `queue.job_exhausted` / `queue.error` | Bull job attempt failed (warn, retry pending) / retries exhausted (error) / queue-level error (§9) |
+| `cron.failed` / `cron.recovered` | A scheduled tick failed / the first success after a failure (§9) |
 | `client.error` | Browser-reported render error (sanitised) |
 | `db.prisma_warning`, `db.prisma_error`, `db.slow_query` | Prisma events routed through the logger. Query text and parameters are **never** logged |
 | `app.log` | Everything written through Nest `Logger` / `winstonLogger` |
@@ -91,7 +93,7 @@ Environment: `LOG_LEVEL` (debug|info|warn|error, default info), `LOG_FORMAT` (`j
 
 Log call sites use `${errText(err)}` instead of `${err.message}`, `maskPhone(phone)` instead of a phone number, and ids/sizes instead of file names, message bodies or entities. `log-hygiene.spec.ts` fails the build if a production log statement interpolates raw messages, stacks, bodies, file names, phone numbers, names or `JSON.stringify`, or if production code calls `console.*`.
 
-Not covered: the database table `audit_logs` stores request bodies (only password/token/card keys masked); that is a data-retention decision, not log output (status report D-AUDIT).
+Audit rows written by the API (`audit.interceptor.ts`) are **metadata only** since Error-management Phase 1: user, clinic, ip, user agent, action, entity type/id, method, templated endpoint, HTTP status, stable error code, duration, request id. Request bodies, response bodies and exception messages are never stored and `new_data` stays null. **Not covered (needs a migration, awaiting approval):** the SQL function `book_appointment_safe`/`book_appointment_atomic` still inserts ids into `audit_logs.new_data`, and `log_db_error` (called by `book_appointment_safe`, which no application code calls) stores raw `SQLERRM` plus patient and slot ids in `app_error_logs`. Changing those function bodies in `database/stored_procedures.sql` alone would diverge from databases already migrated, so it needs a new migration.
 
 ## 4. Database and transaction handling
 
@@ -108,7 +110,7 @@ Flow: `report()` (synchronous, never throws) → de-duplication → caps → bou
 |---|---|
 | Recipients | `ALERT_EMAIL_TO` (comma list). **No default recipient exists**; without a valid recipient *and* an SMTP target, alerting is disabled and says so in the logs |
 | Transport | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`. Legacy `GMAIL_USER` + `GMAIL_APP_PASSWORD` is used **only when no `SMTP_HOST` is set** (an explicit SMTP target is never overridden by stored Gmail credentials) |
-| Severity | `ALERT_MIN_SEVERITY` (default `error`): warnings are logged, not e-mailed |
+| Severity | `ALERT_MIN_SEVERITY` (code default `error`; **owner policy and `.env.example`: `critical`**, i.e. e-mail critical incidents only). Warnings and errors below the threshold are logged, not e-mailed. Queue exhaustion, queue errors, failed cron ticks and their recovery notices are `critical` |
 | De-duplication | Fingerprint = code + subsystem + templated route + exception name. Infrastructure incidents (database, cache, upstream) are one incident regardless of route. Window `ALERT_COOLDOWN_SECONDS` (300). Suppressed repeats are counted and reported as "Occurrences since last alert" in the next alert |
 | Caps | `ALERT_MAX_PER_HOUR` (30), `ALERT_QUEUE_MAX` (50, overflow dropped and counted), de-duplication table bounded at 1000 entries |
 | Retry | `ALERT_MAX_ATTEMPTS` (3), base `ALERT_RETRY_BASE_MS`, `ALERT_SMTP_TIMEOUT_MS` per connection/greeting/socket |
@@ -138,3 +140,30 @@ Flow: `report()` (synchronous, never throws) → de-duplication → caps → bou
 ## 8. Build note
 
 `apps/api/tsconfig.build.json` now excludes specs and test helpers from the production build and disables incremental builds. A stale `tsconfig.build.tsbuildinfo` combined with Nest's `deleteOutDir` previously produced an **empty `dist`** with exit code 0.
+
+## 9. Background failures: queues and cron (Phase 1)
+
+`common/observability/background-failures.ts` (`BackgroundFailureReporter`, provided by the global `LoggerModule`) is the single reporter for failures outside an HTTP request. It reuses `ErrorEmailService` (same recipients, SMTP transport, cooldown, caps), the structured logger and `MetricsService`; there is no second mail or logging path.
+
+| Source | Hook | What happens |
+|---|---|---|
+| Bull `notifications` queue, each failed attempt | `@OnQueueFailed` in `NotificationsProcessor` | `queue.job_failed` (warn) + `queue_job_failures_total{queue,final="false"}`; **no e-mail** (a retry follows) |
+| Retries exhausted (`attemptsMade >= opts.attempts`) | same | `queue.job_exhausted` (error) + `queue_jobs_exhausted_total` + one **critical** alert `QUEUE_JOB_EXHAUSTED` per queue per cooldown (suppressed repeats are counted and reported as "Occurrences since last alert") |
+| Queue/Redis-level error | `@OnQueueError` | `queue.error` + `queue_errors_total` + deduplicated critical alert `QUEUE_ERROR` |
+| Cron tick fails (`appointment-reminders`, `reminder-48h`, `reminder-24h`, `followup-dispatch`) | `runCron()` wrapper in `RemindersService`, `ReminderFlow`, `FollowupFlow` | `cron.failed` + `cron_failures_total{job}` + deduplicated critical alert `CRON_FAILED`; the error is not rethrown. The first later success logs `cron.recovered` and sends one `CRON_RECOVERED` notice |
+| One item of a batch fails | existing per-item catch | still logged by the flow; counted in `cron_item_failures_total{job}`; **not e-mailed** (released and retried next tick) |
+
+Correlation: `NotificationsService.enqueue` stamps the active request id on the job (`requestId`), and the failed-job log lines and alert re-enter it. A cron tick has no request, so `runCron` gives it its own `cron-<job>-<8 hex>` request id, carried by every log line and alert of that tick.
+
+Safety: only exception name + code are logged or mailed (never the message, never job data); the reporter never throws; without an alert service it still logs and counts. Not done in this phase: a database error-record writer, a dashboard, the SQL changes above, `@OnQueueStalled`, queue-depth gauges.
+
+## 10. Log retention policy (owner-approved; enforcement not implemented)
+
+| Log type | Approved retention |
+|---|---|
+| Audit logs | 90 days |
+| Error logs | 90 days |
+
+- The 90-day period is an owner-approved **policy decision**. Documenting it is not evidence of technical enforcement.
+- Automatic retention enforcement has **not** been implemented. Automatic deletion/purging has **not** been implemented or verified.
+- Any future retention or purge implementation requires **separate owner approval**, covering any proposed database changes, SQL functions or procedures, scheduled jobs or background workers, automatic deletion mechanisms, and the associated operational and audit implications.

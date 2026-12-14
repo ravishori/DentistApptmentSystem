@@ -115,28 +115,14 @@ export class RazorpayWebhookService {
   }
 
   // ── payment.failed ────────────────────────────────────────────────────────
-  // Mark invoice back to 'sent' (not cancelled) so patient can retry.
+  // A failed attempt moves no money, so it NEVER changes invoice state (it used to force every non-paid invoice,
+  // including cancelled/refunded ones, back to 'sent'). The invoice stays payable exactly as it was; we only log.
 
   private async onPaymentFailed(payload: any) {
     const entity    = payload.payload.payment.entity;
     const invoiceId = entity.notes?.invoiceId as string | undefined;
-
     if (!invoiceId) return;
-
-    const invoice = await this.prisma.invoice.findUnique({ where: { id: invoiceId } });
-    if (!invoice || invoice.status === 'paid') return;
-
-    await this.prisma.invoice.update({
-      where: { id: invoiceId },
-      data:  { status: 'sent' },   // keep as 'sent' so retry is possible
-    });
-
-    this.logger.warn(
-      `Payment failed for invoice ${invoiceId} — reason: ${entity.error_description ?? 'unknown'}`,
-    );
-
-    // Optionally fire an event so a WhatsApp "payment failed" message can be sent
-    // this.emitter.emit('payment.failed', { invoiceId, ... });
+    this.logger.warn(`Payment failed for invoice ${invoiceId} — reason: ${entity.error_description ?? 'unknown'}`);
   }
 
   // ── payment_link.paid ─────────────────────────────────────────────────────
@@ -231,12 +217,16 @@ export class RazorpayWebhookService {
     });
   }
 
-  /** A payment entity is acceptable evidence only with a real id, a positive amount and captured/authorized status. */
+  /**
+   * A payment entity is acceptable evidence of settled money only with a real id, a positive amount and status `captured`. `authorized` means the
+   * bank has only HELD the funds (they can still expire or be voided), so it is never booked; the later `payment.captured` event does that.
+   * An absent status is tolerated only because the carrying event type (payment.captured / payment_link.paid) is itself the capture confirmation.
+   */
   private isSettledPayment(p: any): boolean {
     return !!p
       && typeof p.id === 'string' && /^pay_[A-Za-z0-9]+$/.test(p.id)
       && Number.isFinite(p.amount) && p.amount > 0
-      && (p.status === undefined || ['captured', 'authorized'].includes(p.status));
+      && (p.status === undefined || p.status === 'captured');
   }
 
   // ── Utility ───────────────────────────────────────────────────────────────

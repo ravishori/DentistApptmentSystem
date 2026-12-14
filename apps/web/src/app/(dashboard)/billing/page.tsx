@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ErrorState } from '@/components/ui/error-state';
 import { describeApiError } from '@/lib/api-error';
@@ -28,13 +28,18 @@ import {
 import { toast } from 'sonner';
 import { formatDate, formatCurrency } from '@/lib/utils';
 import { ModalBehavior } from '@/components/ui/modal-behavior';
+import { useAuth } from '@/lib/auth';
+import { hasPermission } from '@/lib/permissions';
+import { TAX_OPTIONS, TaxSelection, taxPercentForSubmit } from '@/lib/invoice-tax';
 
 // ── Create Invoice Modal ──────────────────────────────────────────────────────
 function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
+  const uid = useId();
   const [patientId, setPatientId] = useState('');
   const [appointmentId, setAppointmentId] = useState('');
   const [items, setItems] = useState([{ description: '', unitPrice: '', quantity: '1' }]);
   const [saving, setSaving] = useState(false);
+  const [taxPct, setTaxPct] = useState<TaxSelection>('');   // no default GST rate: the user must choose (0 % is a valid choice)
 
   const addItem = () => setItems((i) => [...i, { description: '', unitPrice: '', quantity: '1' }]);
   const removeItem = (idx: number) => setItems((i) => i.filter((_, j) => j !== idx));
@@ -42,12 +47,14 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
     setItems((i) => i.map((item, j) => j === idx ? { ...item, [field]: val } : item));
 
   const subtotal = items.reduce((sum, i) => sum + parseFloat(i.unitPrice || '0') * parseInt(i.quantity || '1', 10), 0);
-  const gst = subtotal * 0.18;
+  const taxRate = taxPercentForSubmit(taxPct) ?? 0;   // estimate only; the server recalculates
+  const gst = subtotal * taxRate / 100;
   const total = subtotal + gst;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patientId) { toast.error('Select a patient'); return; }
+    if (taxPercentForSubmit(taxPct) === null) { toast.error('Select a GST rate (0% is allowed)'); return; }
     setSaving(true);
     try {
       await billingApi.createInvoice({
@@ -58,6 +65,7 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
           unitPrice: parseFloat(i.unitPrice),
           quantity: parseInt(i.quantity, 10),
         })),
+        taxPercent: taxPercentForSubmit(taxPct) as number,
       });
       toast.success('Invoice created');
       onSuccess();
@@ -85,38 +93,38 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label">Patient ID *</label>
-                <Input value={patientId} onChange={(e) => setPatientId(e.target.value)}
+                <label className="label" htmlFor={`${uid}-patient`}>Patient ID *</label>
+                <Input id={`${uid}-patient`} value={patientId} onChange={(e) => setPatientId(e.target.value)}
                   placeholder="patient-uuid" required />
               </div>
               <div>
-                <label className="label">Appointment ID</label>
-                <Input value={appointmentId} onChange={(e) => setAppointmentId(e.target.value)}
+                <label className="label" htmlFor={`${uid}-appt`}>Appointment ID</label>
+                <Input id={`${uid}-appt`} value={appointmentId} onChange={(e) => setAppointmentId(e.target.value)}
                   placeholder="appointment-uuid (optional)" />
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="label mb-0">Line Items</label>
+                <span className="label mb-0" id={`${uid}-items`}>Line Items</span>
                 <button type="button" onClick={addItem}
                   className="text-xs text-blue-600 hover:underline flex items-center gap-1">
                   <Plus className="w-3 h-3" /> Add item
                 </button>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2" role="group" aria-labelledby={`${uid}-items`}>
                 {items.map((item, idx) => (
                   <div key={idx} className="grid grid-cols-[1fr_120px_80px_32px] gap-2 items-start">
-                    <Input value={item.description}
+                    <Input aria-label={`Service description, item ${idx + 1}`} value={item.description}
                       onChange={(e) => updateItem(idx, 'description', e.target.value)}
                       placeholder="Service description" required />
-                    <Input value={item.unitPrice}
+                    <Input aria-label={`Price in rupees, item ${idx + 1}`} value={item.unitPrice}
                       onChange={(e) => updateItem(idx, 'unitPrice', e.target.value)}
                       type="number" placeholder="Price (₹)" min="0" step="0.01" required />
-                    <Input value={item.quantity}
+                    <Input aria-label={`Quantity, item ${idx + 1}`} value={item.quantity}
                       onChange={(e) => updateItem(idx, 'quantity', e.target.value)}
                       type="number" placeholder="Qty" min="1" required />
-                    <button type="button" onClick={() => removeItem(idx)}
+                    <button type="button" onClick={() => removeItem(idx)} aria-label={`Remove item ${idx + 1}`}
                       disabled={items.length === 1}
                       className="mt-2 text-muted-foreground hover:text-red-400 disabled:opacity-30 transition-colors">
                       <Trash2 className="w-3.5 h-3.5" />
@@ -126,13 +134,23 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
               </div>
             </div>
 
+            <div>
+              <label className="label" htmlFor={`${uid}-gst`}>GST rate *</label>
+              <select id={`${uid}-gst`} value={taxPct} required
+                onChange={(e) => setTaxPct(e.target.value === '' ? '' : Number(e.target.value))}
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                <option value="">Select GST rate…</option>
+                {TAX_OPTIONS.map((t) => <option key={t} value={t}>{t}% GST</option>)}
+              </select>
+            </div>
+
             <div className="bg-slate-50 rounded-xl p-4 space-y-1.5">
               <div className="flex justify-between text-sm">
                 <span className="text-slate-600">Subtotal</span>
                 <span className="font-medium">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-sm">
-                <span className="text-slate-600">GST (18%)</span>
+                <span className="text-slate-600">GST ({taxPct === '' ? 'select a rate' : `${taxRate}%`})</span>
                 <span className="font-medium">{formatCurrency(gst)}</span>
               </div>
               <Separator className="my-1" />
@@ -154,7 +172,7 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
 }
 
 // ── Invoice Detail Drawer ─────────────────────────────────────────────────────
-function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClose: () => void }) {
+function InvoiceDrawer({ invoiceId, onClose, canWrite }: { invoiceId: string; onClose: () => void; canWrite: boolean }) {
   const qc = useQueryClient();
   const { data: invoice, isLoading } = useQuery({
     queryKey: ['invoice', invoiceId],
@@ -254,7 +272,7 @@ function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClose: () 
                   )}
                 </div>
 
-                {(invoice?.status === 'draft' || invoice?.status === 'sent' || invoice?.status === 'partially_paid') && (
+                {canWrite && (invoice?.status === 'draft' || invoice?.status === 'sent' || invoice?.status === 'partially_paid') && (
                   <Button
                     className="w-full"
                     onClick={() => createOrder.mutate()}
@@ -277,6 +295,9 @@ type Tab = 'invoices' | 'packages' | 'reports';
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 export default function BillingPage() {
+  const { user } = useAuth();
+  // The API requires billing:write to create invoices and collect payment (billing:read is only view access).
+  const canWrite = hasPermission(user?.role, 'billing:write');
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState<Tab>('invoices');
   const [search, setSearch] = useState('');
@@ -310,10 +331,12 @@ export default function BillingPage() {
         title="Billing"
         subtitle="Invoices & payment tracking"
         actions={
-          <Button size="sm" onClick={() => setShowCreate(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            New Invoice
-          </Button>
+          canWrite ? (
+            <Button size="sm" onClick={() => setShowCreate(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              New Invoice
+            </Button>
+          ) : undefined
         }
       />
 
@@ -377,6 +400,7 @@ export default function BillingPage() {
         <Card>
           <div className="p-4 border-b border-slate-100 flex flex-wrap gap-3 items-center">
             <Input
+              aria-label="Search invoices"
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               placeholder="Search invoice or patient…"
@@ -465,7 +489,7 @@ export default function BillingPage() {
                       <p className="text-sm font-medium">
                         {search || statusFilter !== 'all' ? 'No invoices match your filter' : 'No invoices yet'}
                       </p>
-                      {!search && statusFilter === 'all' && (
+                      {canWrite && !search && statusFilter === 'all' && (
                         <Button size="sm" variant="outline" onClick={() => setShowCreate(true)} className="mt-1">
                           <Plus className="w-3.5 h-3.5" /> Create first invoice
                         </Button>
@@ -545,6 +569,7 @@ export default function BillingPage() {
       {drawerInvoiceId && (
         <InvoiceDrawer
           invoiceId={drawerInvoiceId}
+          canWrite={canWrite}
           onClose={() => setDrawerInvoiceId(null)}
         />
       )}

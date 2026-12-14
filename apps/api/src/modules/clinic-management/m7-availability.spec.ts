@@ -32,49 +32,49 @@ const create = (o: any = {}) =>
 
 describe('availability rules', () => {
   it('creates a valid rule', async () => {
-    await expect(mk().svc.createAvailability('c1', create())).resolves.toBeDefined();
+    await expect(mk().svc.createAvailability('c1', create(), { id: 'u-test', role: 'clinic_admin' })).resolves.toBeDefined();
   });
 
   it('rejects end<=start, bad time, window shorter than a slot, bad slotMins', async () => {
     const { svc } = mk();
-    await expect(svc.createAvailability('c1', create({ endTime: '09:00' }))).rejects.toThrow();
-    await expect(svc.createAvailability('c1', create({ startTime: '25:00' }))).rejects.toThrow();
-    await expect(svc.createAvailability('c1', create({ endTime: '09:20' }))).rejects.toThrow(/shorter/);
-    await expect(svc.createAvailability('c1', create({ slotMins: 5 }))).rejects.toThrow();
+    await expect(svc.createAvailability('c1', create({ endTime: '09:00' }), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
+    await expect(svc.createAvailability('c1', create({ startTime: '25:00' }), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
+    await expect(svc.createAvailability('c1', create({ endTime: '09:20' }), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow(/shorter/);
+    await expect(svc.createAvailability('c1', create({ slotMins: 5 }), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
   });
 
   it('rejects validFrom > validUntil', async () => {
-    await expect(mk().svc.createAvailability('c1', create({ validFrom: '2026-12-01', validUntil: '2026-11-01' })))
+    await expect(mk().svc.createAvailability('c1', create({ validFrom: '2026-12-01', validUntil: '2026-11-01' }), { id: 'u-test', role: 'clinic_admin' }))
       .rejects.toThrow();
   });
 
   it('rejects overlap; allows adjacent times and disjoint validity', async () => {
     const { svc } = mk([rule()]);
-    await expect(svc.createAvailability('c1', create({ startTime: '11:00', endTime: '14:00' }))).rejects.toThrow(/Overlaps/);
-    await expect(svc.createAvailability('c1', create({ startTime: '12:00', endTime: '14:00' }))).resolves.toBeDefined();
+    await expect(svc.createAvailability('c1', create({ startTime: '11:00', endTime: '14:00' }), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow(/Overlaps/);
+    await expect(svc.createAvailability('c1', create({ startTime: '12:00', endTime: '14:00' }), { id: 'u-test', role: 'clinic_admin' })).resolves.toBeDefined();
     const s2 = mk([rule({ validUntil: new Date('2026-06-30') })]).svc;
-    await expect(s2.createAvailability('c1', create({ validFrom: '2026-07-01' }))).resolves.toBeDefined();
+    await expect(s2.createAvailability('c1', create({ validFrom: '2026-07-01' }), { id: 'u-test', role: 'clinic_admin' })).resolves.toBeDefined();
   });
 
   it('tenant isolation on dentist and rule', async () => {
     const { svc } = mk([rule()]);
-    await expect(svc.createAvailability('c2', create())).rejects.toThrow(/not found/i);
-    await expect(svc.updateAvailability('c2', 'r1', { slotMins: 20 })).rejects.toThrow(/not found/i);
+    await expect(svc.createAvailability('c2', create(), { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow(/not found/i);
+    await expect(svc.updateAvailability('c2', 'r1', { slotMins: 20 }, { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow(/not found/i);
   });
 
   it('update validates merged values', async () => {
     const { svc } = mk([rule()]);
-    await expect(svc.updateAvailability('c1', 'r1', { endTime: '08:00' })).rejects.toThrow();
-    await expect(svc.updateAvailability('c1', 'r1', { slotMins: 60 })).resolves.toBeDefined();
+    await expect(svc.updateAvailability('c1', 'r1', { endTime: '08:00' }, { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
+    await expect(svc.updateAvailability('c1', 'r1', { slotMins: 60 }, { id: 'u-test', role: 'clinic_admin' })).resolves.toBeDefined();
   });
 });
 
 describe('overrides & ranges', () => {
   it('working override needs times; tenant isolated', async () => {
     const { svc } = mk();
-    await expect(svc.createOverride('c1', { dentistId: 'd1', date: '2026-11-02', type: 'working' } as any)).rejects.toThrow();
-    await expect(svc.createOverride('c1', { dentistId: 'd1', date: '2026-11-02', type: 'leave' } as any)).resolves.toBeDefined();
-    await expect(svc.createOverride('c2', { dentistId: 'd1', date: '2026-11-02', type: 'leave' } as any)).rejects.toThrow();
+    await expect(svc.createOverride('c1', { dentistId: 'd1', date: '2026-11-02', type: 'working' } as any, { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
+    await expect(svc.createOverride('c1', { dentistId: 'd1', date: '2026-11-02', type: 'leave' } as any, { id: 'u-test', role: 'clinic_admin' })).resolves.toBeDefined();
+    await expect(svc.createOverride('c2', { dentistId: 'd1', date: '2026-11-02', type: 'leave' } as any, { id: 'u-test', role: 'clinic_admin' })).rejects.toThrow();
   });
 
   it('rejects inverted and oversized date ranges', async () => {
@@ -94,7 +94,7 @@ describe('generateSlots', () => {
   it('Monday window yields 6 slots ending on boundary', async () => {
     const { r, created } = await gen([rule()]);
     expect(r.created).toBe(6);
-    expect(created[5].endTime).toBe('12:00');
+    expect(created[5].endTime).toBe('12:00:00');   // persisted as HH:MM:SS (DB CHECK slots_end_time_fmt); was asserted as HH:MM, which the CHECK rejects
   });
 
   it('leave override yields no slots', async () => {

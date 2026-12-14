@@ -1,5 +1,5 @@
 'use client';
-import { Bell, Search, Menu } from 'lucide-react';
+import { Search, Menu } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -7,6 +7,7 @@ import { getInitials } from '@/lib/utils';
 import { ThemeMenu } from './theme-selector';
 import { useSidebar } from './sidebar-context';
 import { OPEN_COMMAND_PALETTE_EVENT } from './command-palette';
+import { NotificationBell } from './notification-bell';
 
 interface HeaderProps {
   title: string;
@@ -58,9 +59,7 @@ export function Header({ title, subtitle, actions, onMenuClick }: HeaderProps) {
 
         <ThemeMenu />
 
-        <Button variant="ghost" size="icon" className="relative hidden sm:inline-flex" aria-label="Notifications" title="Notifications">
-          <Bell className="h-4 w-4" aria-hidden="true" />
-        </Button>
+        <NotificationBell />
 
         <Avatar className="ml-1 hidden h-8 w-8 sm:flex">
           <AvatarFallback className="text-xs" aria-label={user?.fullName ?? 'User'}>

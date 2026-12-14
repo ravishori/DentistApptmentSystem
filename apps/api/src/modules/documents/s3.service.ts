@@ -27,6 +27,15 @@ export interface S3UploadResult {
   sizeBytes: number;
 }
 
+/**
+ * O-8: presigned GET lifetime. Default stays 3600 s (thumbnails in an open gallery use the URL directly), but operators can shorten it with
+ * DOCUMENT_URL_TTL_SECONDS (clamped to 60..3600) once the UI refetches on expiry. The URL is a bearer link for exactly this long.
+ */
+export function defaultUrlTtl(): number {
+  const n = Number(process.env.DOCUMENT_URL_TTL_SECONDS);
+  return Number.isInteger(n) && n >= 60 && n <= 3600 ? n : 3600;
+}
+
 @Injectable()
 export class S3Service {
   private readonly logger = new Logger(S3Service.name);
@@ -88,7 +97,7 @@ export class S3Service {
   }
 
   /** Generate a presigned GET URL valid for `ttlSeconds` (default 3600 = 1 h). */
-  async presignedGetUrl(s3Key: string, ttlSeconds = 3600): Promise<string> {
+  async presignedGetUrl(s3Key: string, ttlSeconds = defaultUrlTtl()): Promise<string> {
     const cmd = new GetObjectCommand({ Bucket: this.bucket, Key: s3Key });
     return getSignedUrl(this.client, cmd, { expiresIn: ttlSeconds });
   }
@@ -116,7 +125,7 @@ export class S3Service {
   /** Batch presign — enriches a list of documents with fresh URLs in one pass. */
   async attachPresignedUrls<T extends { s3Key: string }>(
     docs: T[],
-    ttlSeconds = 3600,
+    ttlSeconds = defaultUrlTtl(),
   ): Promise<(T & { url: string })[]> {
     return Promise.all(
       docs.map(async (doc) => ({

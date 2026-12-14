@@ -34,3 +34,6 @@ Thumbs.db
 # local business documents (not part of the codebase)
 *.docx
 BRD*.txt
+
+# local development secrets + disposable local DB data (never commit)
+local-secrets/

@@ -3,6 +3,7 @@ jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ payments: { fe
 
 import * as crypto from 'crypto';
 import { RazorpayService } from './razorpay.service';
+import { BillingLedgerService } from '../billing-ledger.service';
 import { RazorpayWebhookService } from './razorpay-webhook.service';
 
 const SECRET = 'whsec_unit_test_value';
@@ -11,7 +12,7 @@ const sign = (raw: Buffer, secret = SECRET) => crypto.createHmac('sha256', secre
 function setup(opts: { prismaInvoice?: any } = {}) {
   const config: any = { get: (k: string) => (k === 'razorpay.webhookSecret' ? SECRET : undefined) };
   const prisma: any = { invoice: { findUnique: async () => opts.prismaInvoice ?? { patientId: 'p1' } }, payment: { findFirst: async () => null } };
-  const razorpay = new RazorpayService(prisma, config, { emit: jest.fn() } as any);
+  const razorpay = new RazorpayService(prisma, config, { emit: jest.fn() } as any, new BillingLedgerService(prisma));
   const record = jest.spyOn(razorpay, 'recordSuccessfulPayment').mockResolvedValue({} as any);
   const refund = jest.spyOn(razorpay, 'recordRefund').mockResolvedValue(undefined);
   const svc = new RazorpayWebhookService(razorpay, prisma);
@@ -97,6 +98,19 @@ describe('payment.captured evidence rules', () => {
     const { deliver, record } = setup();
     await deliver(captured());
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ razorpayPaymentId: 'pay_AbC123', amountPaid: 500 }));
+  });
+  it('does NOT book authorized, created, failed, refunded or cancelled payment entities (only captured)', async () => {
+    const { deliver, record } = setup();
+    for (const status of ['authorized', 'created', 'failed', 'refunded', 'cancelled']) {
+      await deliver(captured({ status }));
+      await deliver(linkPaid({ payment: payment({ status }) }));
+    }
+    expect(record).not.toHaveBeenCalled();
+  });
+  it('payment.failed never books a payment', async () => {
+    const { deliver, record } = setup();
+    await deliver({ event: 'payment.failed', payload: { payment: { entity: { ...payment({ status: 'failed' }), order_id: 'order_1', notes } } } });
+    expect(record).not.toHaveBeenCalled();
   });
   it('ignores unsettled or id-less captured events', async () => {
     const { deliver, record } = setup();

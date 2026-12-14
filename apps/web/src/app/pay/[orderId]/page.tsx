@@ -16,6 +16,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { paymentOutcome, PENDING_PAYMENT_MESSAGE } from '@/lib/payment-outcome';
 import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Script from 'next/script';
 import { Card, CardContent } from '@/components/ui/card';
@@ -32,7 +33,7 @@ declare global {
   }
 }
 
-type PageState = 'loading' | 'ready' | 'processing' | 'success' | 'failed' | 'already_paid';
+type PageState = 'loading' | 'ready' | 'processing' | 'success' | 'pending' | 'failed' | 'already_paid';
 
 interface OrderData {
   orderId:       string;
@@ -131,8 +132,12 @@ export default function PaymentPage() {
             },
           );
 
-          if (res.ok) {
+          // HTTP 200 alone is not proof: an authorised-but-not-captured payment returns { success:false, pending:true } and is NOT booked.
+          const outcome = res.ok ? paymentOutcome(await res.json().catch(() => null)) : 'failed';
+          if (outcome === 'paid') {
             setState('success');
+          } else if (outcome === 'pending') {
+            setState('pending');
           } else {
             setError('Payment verification failed. Contact support if amount was deducted.');
             setState('failed');
@@ -163,6 +168,17 @@ export default function PaymentPage() {
         invoiceNumber={order?.invoiceNumber}
         amount={order?.amountDisplay}
         onDone={() => router.push('/')}
+      />
+    </PageShell>
+  );
+
+  if (state === 'pending') return (
+    <PageShell>
+      <StatusView
+        icon={<Loader2 className="w-14 h-14 text-amber-500" />}
+        title="Payment Pending"
+        message={PENDING_PAYMENT_MESSAGE}
+        action={<Button onClick={() => router.push('/')}>Back to Home</Button>}
       />
     </PageShell>
   );

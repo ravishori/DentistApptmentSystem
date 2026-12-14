@@ -23,7 +23,8 @@ import {
 import { DocumentsService }    from './documents.service';
 import { UploadDocumentDto }   from './dto/upload-document.dto';
 import { SearchDocumentsDto }  from './dto/search-documents.dto';
-import { ClinicId, UserId }    from '../../common/decorators/current-user.decorator';
+import { ClinicId, UserId, CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthenticatedUser } from '../../common/types/request.types';
 import { RequirePermission }   from '../../common/decorators/permissions.decorator';
 
 @ApiTags('Documents')
@@ -36,7 +37,7 @@ export class DocumentsController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @RequirePermission('patients:write')
+  @RequirePermission('documents:write')
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(), // keep in buffer; we stream to S3 directly
@@ -64,8 +65,9 @@ export class DocumentsController {
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Body() dto: UploadDocumentDto,
     @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.upload(clinicId, patientId, userId, dto, file);
+    return this.svc.upload(clinicId, patientId, userId, dto, file, { id: user.id, role: user.role });
   }
 
   // ── List ───────────────────────────────────────────────────────────────────
@@ -78,8 +80,9 @@ export class DocumentsController {
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Query('page')  page  = 1,
     @Query('limit') limit = 20,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.findAll(clinicId, patientId, +page, +limit);
+    return this.svc.findAll(clinicId, patientId, +page, +limit, { id: user.id, role: user.role });
   }
 
   // ── Search ─────────────────────────────────────────────────────────────────
@@ -91,8 +94,9 @@ export class DocumentsController {
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Query() dto: SearchDocumentsDto,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.search(clinicId, patientId, dto);
+    return this.svc.search(clinicId, patientId, dto, { id: user.id, role: user.role });
   }
 
   // ── By visit ───────────────────────────────────────────────────────────────
@@ -101,10 +105,12 @@ export class DocumentsController {
   @RequirePermission('patients:read')
   @ApiOperation({ summary: 'Get all documents attached to a specific visit' })
   byVisit(
-    @ClinicId()                        clinicId: string,
-    @Param('visitId', ParseUUIDPipe)   visitId:  string,
+    @ClinicId()                        clinicId:  string,
+    @Param('patientId', ParseUUIDPipe) patientId: string,
+    @Param('visitId', ParseUUIDPipe)   visitId:   string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.findByVisit(clinicId, visitId);
+    return this.svc.findByVisit(clinicId, patientId, visitId, { id: user.id, role: user.role });
   }
 
   // ── Single ─────────────────────────────────────────────────────────────────
@@ -116,34 +122,37 @@ export class DocumentsController {
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Param('id', ParseUUIDPipe)        id:        string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.findOne(clinicId, patientId, id);
+    return this.svc.findOne(clinicId, patientId, id, { id: user.id, role: user.role });
   }
 
   // ── Update ─────────────────────────────────────────────────────────────────
 
   @Patch(':id')
-  @RequirePermission('patients:write')
+  @RequirePermission('documents:write')
   @ApiOperation({ summary: 'Update document tags or description' })
   update(
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Param('id', ParseUUIDPipe)        id:        string,
     @Body() body: { description?: string; tags?: string[] },
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.update(clinicId, patientId, id, body);
+    return this.svc.update(clinicId, patientId, id, body, { id: user.id, role: user.role });
   }
 
   // ── Delete ─────────────────────────────────────────────────────────────────
 
   @Delete(':id')
-  @RequirePermission('patients:write')
+  @RequirePermission('documents:write')
   @ApiOperation({ summary: 'Soft-delete a document (marks isActive=false)' })
   remove(
     @ClinicId()                        clinicId:  string,
     @Param('patientId', ParseUUIDPipe) patientId: string,
     @Param('id', ParseUUIDPipe)        id:        string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.svc.remove(clinicId, patientId, id);
+    return this.svc.remove(clinicId, patientId, id, { id: user.id, role: user.role });
   }
 }
