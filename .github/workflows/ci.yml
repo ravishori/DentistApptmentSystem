@@ -258,11 +258,84 @@ jobs:
           [ "$known" = "$ALLOWED_KNOWN" ] || { echo "::error::the known-failure suite list changed (expected only: $ALLOWED_KNOWN)"; fail=1; }
           exit $fail
 
+  # CH-1A migration compatibility on PostgreSQL 16 (WP-PG16-CI-02). ADDITIVE: independent of api-db-integration (its own service container, its own
+  # accounting; the 23-suite / skip-accounting gate above is untouched). Synthetic credentials only, no repository secrets, no extra permissions.
+  # The script scripts/ci/ch1a-migration-compat.mjs refuses to run against anything but 127.0.0.1:55432 and creates/drops only its own databases.
+  db-migration-compat-pg16:
+    name: db-migration-compat (PostgreSQL 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:                         # job-local, discarded with the job; never a shared or production database
+        image: postgres:16              # same floating major tag as api-db-integration; the exact server version is recorded in the evidence artifact
+        env:
+          POSTGRES_USER: ci_disposable
+          POSTGRES_PASSWORD: ci-disposable-not-a-secret
+          POSTGRES_DB: postgres
+          PGPORT: 55432                 # the script's identity checks compare inet_server_port() with 55432
+        ports:
+          - 55432:55432
+        options: >-
+          --health-cmd "pg_isready -U ci_disposable -p 55432"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate --schema=database/schema.prisma
+      - name: Ensure psql is available
+        run: |
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          psql --version
+      - name: Script self-test (no database)
+        run: node scripts/ci/ch1a-migration-compat.mjs --self-test
+      - name: Verify the service is the disposable cluster on 55432
+        env:
+          PGPASSWORD: ci-disposable-not-a-secret
+        run: psql -w -h 127.0.0.1 -p 55432 -U ci_disposable -d postgres -At -c "select inet_server_port(), current_user, current_setting('server_version')"
+      - name: CH-1A migration compatibility (PostgreSQL 16 service)
+        env:
+          TEST_DB_USER: ci_disposable
+          TEST_DB_PASS: ci-disposable-not-a-secret
+          EVIDENCE_DIR: ${{ runner.temp }}/ch1a-evidence
+          EXPECT_PG_MAJOR: "16"
+        run: |
+          set -o pipefail
+          node scripts/ci/ch1a-migration-compat.mjs
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/ch1a-evidence
+        run: |
+          node -e '
+            const fs = require("fs"), p = process.env.EVIDENCE_DIR + "/";
+            const out = [ "### db-migration-compat (PostgreSQL 16)" ];
+            try { const v = JSON.parse(fs.readFileSync(p + "pg-version.json", "utf8")); out.push("PostgreSQL " + v.major + "." + v.minor + " (server_version_num " + v.server_version_num + ")"); } catch { out.push("server version not recorded"); }
+            try { const r = JSON.parse(fs.readFileSync(p + "ch1a-compat-results.json", "utf8")); out.push(r.passed + "/" + r.total + " checks passed, " + r.failed + " failed (expected " + r.expected + ")"); for (const c of r.results.filter((x) => !x.ok)) out.push("- FAIL " + c.id + ": " + c.detail); } catch { out.push("results file missing (the script did not finish)"); }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+          '
+      - name: "Upload evidence (sanitised, no credentials, no connection strings, no database dumps)"
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: ch1a-pg16-evidence
+          path: ${{ runner.temp }}/ch1a-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
   # Single aggregate result for branch protection: require ONLY this check (it fails if any job failed, was cancelled or was skipped).
   ci-gate:
     name: ci-gate
     if: ${{ always() }}
-    needs: [typecheck, api-unit, web-test, web-build, feature-tracker, api-db-integration]
+    needs: [typecheck, api-unit, web-test, web-build, feature-tracker, api-db-integration, db-migration-compat-pg16]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
