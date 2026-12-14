@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, ChevronUp, History, Stethoscope } from 'lucide-react';
 import { toast } from 'sonner';
@@ -10,7 +10,8 @@ import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { inr, isTwoDecimalAmount, previewLine, planActions, STATUS_LABEL } from './plan-helpers';
+import { inr, isTwoDecimalAmount, previewLine, planActions, STATUS_LABEL, canInvoicePlan, eligibleItems, invoiceProgress, linkedInvoiceView, pruneSelection, selectionProblem, INVOICE_MAX_ITEMS, type InvoicingAccess } from './plan-helpers';
+import { PlanInvoiceDialog } from './plan-invoice-dialog';
 
 type Pending =
   | { kind: 'status'; to: string; label: string; needsReason: boolean }
@@ -84,7 +85,7 @@ function ItemEditor({ plan, item, onDone }: { plan: any; item: any; onDone: () =
   );
 }
 
-export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: any; canWrite: boolean; defaultExpanded?: boolean }) {
+export function PlanCard({ plan, canWrite, defaultExpanded = false, invoicing }: { plan: any; canWrite: boolean; defaultExpanded?: boolean; invoicing?: InvoicingAccess }) {
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [showHistory, setShowHistory] = useState(false);
@@ -92,8 +93,26 @@ export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: an
   const [reason, setReason] = useState('');
   const [editingItem, setEditingItem] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedRaw, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [invoiceDialog, setInvoiceDialog] = useState<{ key: number; ids: string[] } | null>(null);
 
   const items: any[] = plan.items ?? [];
+  const canInvoice = canInvoicePlan(invoicing, plan);
+  const eligible = canInvoice ? eligibleItems(plan) : [];
+  const selected = pruneSelection(selectedRaw, plan);          // an item invoiced or changed meanwhile drops out of the selection
+  const selectionError = selectionProblem(selected.size);
+  const invProgress = invoiceProgress(plan);
+  const hasLinked = items.some((i) => !!i.invoiceId);
+  const invoices = useQuery({
+    queryKey: ['plan-invoices', plan.id], enabled: expanded && hasLinked, queryFn: () => treatmentsApi.listInvoices(plan.id),
+    // Keep only what the display needs: status and whether money was paid (the server omits the amounts a dentist may not see).
+    select: (d: any) => Object.fromEntries((d?.items ?? []).map((inv: any) => [inv.id, { status: inv.status, paidAmount: inv.paidAmount }])) as Record<string, { status?: string; paidAmount?: string | number | null }>,
+  });
+  const toggle = (id: string) => setSelected((cur) => { const n = new Set(pruneSelection(cur, plan)); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // DEF-01: every dialog session gets a never-reused key. It must NOT be derived from the previous dialog's state: closing and reopening in one
+  // handler queues a null and then an updater that sees null, which would yield the same key and keep the finished dialog mounted.
+  const dialogSeq = useRef(0);
+  const openInvoice = (ids: string[]) => setInvoiceDialog({ key: ++dialogSeq.current, ids });
   const progress = plan.progress ?? { completed: 0, total: items.length };
   const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
   const accepted = plan.status === 'accepted' || plan.status === 'in_progress';
@@ -151,6 +170,9 @@ export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: an
                   <div className="h-1.5 w-full rounded-full bg-slate-100"><div className="h-1.5 rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} /></div>
                 </div>
               )}
+              {invProgress.completed > 0 && (
+                <p className="mt-1.5 text-[11px] text-slate-500" data-testid="invoice-progress">{invProgress.completed} completed · {invProgress.invoiced} invoiced</p>
+              )}
             </div>
           </div>
 
@@ -180,6 +202,16 @@ export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: an
             </div>
           )}
           {error && <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+          {canInvoice && eligible.length > 0 && expanded && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2" data-testid="invoice-bar">
+              <Button size="sm" variant="outline" onClick={() => setSelected(selected.size === eligible.length ? new Set() : new Set(eligible.map((i: any) => i.id)))}>
+                {selected.size === eligible.length ? 'Clear selection' : `Select all ${eligible.length} eligible`}
+              </Button>
+              <span className="text-xs text-slate-600" data-testid="invoice-selected">{selected.size} selected (max {INVOICE_MAX_ITEMS})</span>
+              <Button size="sm" disabled={selected.size === 0 || !!selectionError} onClick={() => openInvoice(Array.from(selected))} data-testid="invoice-create">Create invoice ({selected.size})</Button>
+              {selectionError && <p role="alert" className="w-full text-xs text-red-600" data-testid="invoice-selection-error">{selectionError}</p>}
+            </div>
+          )}
         </div>
 
         {expanded && (
@@ -188,6 +220,9 @@ export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: an
               <div key={item.id} className={cn(idx !== items.length - 1 && 'border-b border-slate-100')} data-testid="plan-item">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-sm">
                   <div className="flex items-center gap-2.5">
+                    {canInvoice && eligible.some((e: any) => e.id === item.id) && (
+                      <input type="checkbox" aria-label={`Select ${item.description} for invoicing`} checked={selected.has(item.id)} onChange={() => toggle(item.id)} data-testid="invoice-select" />
+                    )}
                     {item.status === 'completed' ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-label="Completed" /> : <div className="h-4 w-4 shrink-0 rounded-full border-2 border-slate-300" aria-label={item.status === 'cancelled' ? 'Cancelled' : 'Pending'} />}
                     <span className={cn('text-slate-700', item.status === 'completed' && 'text-slate-400 line-through', item.status === 'cancelled' && 'text-slate-400 line-through')}>{item.description}</span>
                     {item.toothNumber && <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">T#{item.toothNumber}{item.surfaces?.length ? ` ${item.surfaces.join('')}` : ''}</span>}
@@ -205,12 +240,20 @@ export function PlanCard({ plan, canWrite, defaultExpanded = false }: { plan: an
                   </div>
                 </div>
                 {item.status === 'completed' && item.completedAt && <p className="px-5 pb-2 text-[11px] text-slate-400">Completed {new Date(item.completedAt).toLocaleString('en-IN')}</p>}
+                {(() => {
+                  const v = linkedInvoiceView(item, invoices.data?.[item.invoiceId]);
+                  return v && <p className={cn('px-5 pb-2 text-[11px]', v.held ? 'font-medium text-amber-700' : 'text-slate-500')} data-testid="linked-invoice">Invoice {v.label}</p>;
+                })()}
                 {editingItem === item.id && <ItemEditor plan={plan} item={item} onDone={() => setEditingItem(null)} />}
               </div>
             ))}
           </div>
         )}
         {showHistory && <div className="border-t border-slate-100 bg-white py-2"><History_ planId={plan.id} /></div>}
+        {invoiceDialog && (
+          <PlanInvoiceDialog key={invoiceDialog.key} plan={plan} items={items.filter((i) => invoiceDialog.ids.includes(i.id))}
+            onClose={(remainingIds) => { setInvoiceDialog(null); setSelected(new Set(remainingIds ?? [])); if (remainingIds?.length) openInvoice(remainingIds); }} />
+        )}
       </CardContent>
     </Card>
   );

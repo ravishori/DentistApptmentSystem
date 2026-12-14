@@ -203,6 +203,10 @@ export const treatmentsApi = {
     api.delete(`/treatments/${id}/items/${itemId}`, { data: reason ? { reason } : {} }).then(r => r.data.data),
   completeItem: (id: string, itemId: string, appointmentId?: string) =>
     api.post(`/treatments/${id}/items/${itemId}/complete`, appointmentId ? { appointmentId } : {}).then(r => r.data.data),
+  /** R-01: invoice one batch of completed plan items. The Idempotency-Key header is REQUIRED (8-128 chars of A-Za-z0-9._:-). Resolves { replayed, invoice, items }. */
+  invoiceItems: (planId: string, body: Record<string, unknown>, idempotencyKey: string) =>
+    api.post(`/treatments/${planId}/invoice`, body, { headers: { 'Idempotency-Key': idempotencyKey } }).then(r => r.data.data),
+  listInvoices: (planId: string) => api.get(`/treatments/${planId}/invoices`).then(r => r.data.data),
   procedures: () => api.get('/treatments/procedures').then(r => r.data.data),
   allProcedures: () => api.get('/treatments/procedures/all').then(r => r.data.data),
   createProcedure: (dto: any) => api.post('/treatments/procedures', dto).then(r => r.data.data),
