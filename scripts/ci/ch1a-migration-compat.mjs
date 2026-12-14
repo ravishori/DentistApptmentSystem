@@ -140,7 +140,9 @@ function dropAll() {
   }
 }
 const folders = readdirSync(MIG_DIR, { withFileTypes: true }).filter((e) => e.isDirectory() && existsSync(join(MIG_DIR, e.name, 'migration.sql'))).map((e) => e.name).sort();
-const BEFORE = folders.filter((f) => f !== CH1A);
+const CH1A_IDX = folders.indexOf(CH1A);
+const BEFORE = folders.slice(0, Math.max(CH1A_IDX, 0));   // migrations that sort before CH-1A (chronological)
+const AFTER = folders.slice(CH1A_IDX + 1);                // migrations that sort after CH-1A; applied only AFTER it, never before
 const replay = (db, list) => { for (const f of list) { const r = psql(db, [], { file: join(MIG_DIR, f, 'migration.sql') }); if (!r.ok) throw new Error(`replay ${f} failed: ${r.err.slice(0, 200)}`); } };
 const applyM = (db) => psql(db, [], { file: join(MIG_DIR, CH1A, 'migration.sql') });
 const applyR = (db) => psql(db, [], { file: join(MIG_DIR, CH1A, 'rollback.sql') });
@@ -185,7 +187,14 @@ async function main() {
   log(`PostgreSQL ${major}.${minor} (${full.slice(0, 80)}) at ${HOST}:${PORT}`);
   await check(`V0 server major version is ${EXPECT_MAJOR}`, () => ({ ok: major === EXPECT_MAJOR, detail: `major ${major}, minor ${minor}` }));
   await check('V1 migration.sql supported array equals the rule-derived 52-value set', () => JSON.stringify(parseArrayLiteral(readFileSync(join(MIG_DIR, CH1A, 'migration.sql'), 'utf8'))) === JSON.stringify(SUPPORTED));
-  await check('V2 CH-1A is the last migration folder', () => ({ ok: folders[folders.length - 1] === CH1A, detail: folders.join(' < ') }));
+  // V2 (was: 'CH-1A is the last folder', obsolete once later migrations exist): CH-1A is present exactly once at its chronological position, and the nine known folders are all discovered in order.
+  const KNOWN = ['00000000000000_init', '20261205000000_drop_sync_invoice_paid_trigger', '20261205000100_restore_idx_inv_outstanding', '20261206120000_staff_invitations', '20261207120000_invoice_dentist_ownership', CH1A, '20261212120000_treatment_attribution', '20261212140000_invoice_counters', '20261212160000_payments_idempotency_key'];
+  await check('V2 CH-1A appears once at its chronological position and all nine known migration folders are discovered', () => {
+    const sorted = [...folders].sort(); const idx = KNOWN.map((k) => folders.indexOf(k));
+    const ok = CH1A === '20261208120000_teeth_fdi_supported_set' && folders.filter((f) => f === CH1A).length === 1 && JSON.stringify(folders) === JSON.stringify(sorted)
+      && idx.every((i, k) => i >= 0 && (k === 0 || i > idx[k - 1])) && BEFORE.length === folders.indexOf(CH1A) && BEFORE.concat([CH1A], AFTER).join() === folders.join() && BEFORE.every((f) => f < CH1A) && AFTER.every((f) => f > CH1A);
+    return { ok, detail: `${folders.length} folders: ${folders.join(' < ')}` };
+  });
 
   // ---------- scenario DB1: lifecycle
   const d1 = mkdb('s1'); replay(d1, BEFORE);
@@ -216,7 +225,11 @@ async function main() {
   await check('A2 migration applies on clean data', () => ({ ok: ok1.ok, detail: ok1.err.split('\n')[0] }));
   const newDef = FDI_CHECKS(d1);
   await check('A3 exactly one fdi CHECK, named teeth_fdi_number_supported_chk, old one replaced', () => ({ ok: /^teeth_fdi_number_supported_chk:CHECK \(\(fdi_number = ANY \(ARRAY\[11, 12, 13/.test(newDef) && (newDef.match(/;/g) || []).length === 0, detail: newDef.slice(0, 120) }));
-  await check('A4 everything except the fdi CHECK is identical before/after (constraints, indexes, columns)', () => stripFdi(SHAPE(d1)) === stripFdi(shapeBefore) && /teeth_fdi_number_supported_chk/.test(SHAPE(d1)));
+  const a4ok = stripFdi(SHAPE(d1)) === stripFdi(shapeBefore) && /teeth_fdi_number_supported_chk/.test(SHAPE(d1));
+  // chronological full replay on its own database (init .. CH-1A, then every later migration), so d1 stays untouched for the probes below
+  let laterErr = ''; const dLater = mkdb('sc');
+  try { replay(dLater, BEFORE); const rc = applyM(dLater); if (!rc.ok) throw new Error(`CH-1A: ${rc.err.slice(0, 160)}`); replay(dLater, AFTER); } catch (e) { laterErr = String(e.message || e); }
+  await check('A4 everything except the fdi CHECK is identical before/after (constraints, indexes, columns); later migrations replay cleanly after CH-1A', () => ({ ok: a4ok && !laterErr, detail: laterErr || `${AFTER.length} later migrations replayed after CH-1A` }));
   q(d1, 'delete from teeth');
   const accepted = []; const wrongError = [];
   for (let n = -1; n <= 100; n++) {
@@ -294,10 +307,13 @@ async function main() {
   const st2 = prisma(p1, ['migrate', 'status']);
   await check('P4 discovery: after adding the CH-1A folder, exactly CH-1A is pending', () => ({ ok: st2.code === 1 && JSON.stringify(pending(st2.out)) === JSON.stringify([CH1A]), detail: `exit ${st2.code}` }));
   const d6 = prisma(p1, ['migrate', 'deploy']); await check('P5 deploy applies CH-1A', () => ({ ok: d6.code === 0 && d6.out.includes(`Applying migration \`${CH1A}\``), detail: `exit ${d6.code}` }));
-  const st3 = prisma(p1, ['migrate', 'status']); await check('P6 status: up to date, all migrations found', () => st3.code === 0 && /up to date/i.test(st3.out) && new RegExp(`${folders.length} migrations found`).test(st3.out));
+  for (const f of AFTER) cpSync(join(MIG_DIR, f), join(WORK, 'database', 'migrations', f), { recursive: true });
+  const d6b = prisma(p1, ['migrate', 'deploy']);   // the later migrations, applied after CH-1A in chronological order
+  const st3 = prisma(p1, ['migrate', 'status']); await check('P6 later migrations deploy after CH-1A in order; status: up to date, all migrations found', () => ({ ok: d6b.code === 0 && AFTER.map((f) => d6b.out.indexOf(`Applying migration \`${f}\``)).every((i, k, a) => i >= 0 && (k === 0 || i > a[k - 1])) && st3.code === 0 && /up to date/i.test(st3.out) && new RegExp(`${folders.length} migrations found`).test(st3.out), detail: `deploy exit ${d6b.code}, status exit ${st3.code}` }));
   const d7 = prisma(p1, ['migrate', 'deploy']); await check('P7 repeat deploy: nothing to apply (CH-1A is not applied twice)', () => d7.code === 0 && /No pending migrations/i.test(d7.out));
   await check('P8 ledger: CH-1A recorded once, finished; constraint replaced', () => one(p1, `select count(*) from _prisma_migrations where migration_name='${CH1A}' and finished_at is not null and rolled_back_at is null`) === '1' && /^teeth_fdi_number_supported_chk:/.test(FDI_CHECKS(p1)));
   // failure diagnostics: legacy row
+  for (const f of AFTER) rmSync(join(WORK, 'database', 'migrations', f), { recursive: true, force: true });   // p2/p3 model 'everything before CH-1A deployed, then CH-1A fails'
   const p2 = mkdb('p2'); rmSync(join(WORK, 'database', 'migrations', CH1A), { recursive: true, force: true });
   prisma(p2, ['migrate', 'deploy']); seedTooth(p2, 19); const hashP2 = rowsHash(p2); const shapeP2 = SHAPE(p2);
   cpSync(join(MIG_DIR, CH1A), join(WORK, 'database', 'migrations', CH1A), { recursive: true });
