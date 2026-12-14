@@ -145,14 +145,15 @@ describe('SEC-02 phase 1: clinical permissions are not part of the administrator
   });
 
   it('an administrator holds a clinical permission ONLY through an explicit ADMIN_CLINICAL_GRANTS entry (no bypass)', () => {
-    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual([]);
+    expect(ADMIN_CLINICAL_GRANTS.clinic_admin).toEqual(['plans:read']);   // WP-TP-1: the only administrator clinical grant
     expect(ADMIN_CLINICAL_GRANTS.super_admin).toEqual([]);
+    ADMIN_CLINICAL_GRANTS.clinic_admin.length = 0;
     try {
       ADMIN_CLINICAL_GRANTS.clinic_admin.push('treatments:read');
       expect(roleHasPermission(UserRole.clinic_admin, 'treatments:read')).toBe(true);
       expect(roleHasPermission(UserRole.clinic_admin, 'treatments:write')).toBe(false);   // grants are per permission
       expect(roleHasPermission(UserRole.super_admin, 'treatments:read')).toBe(false);     // and per role
-    } finally { ADMIN_CLINICAL_GRANTS.clinic_admin.length = 0; }
+    } finally { ADMIN_CLINICAL_GRANTS.clinic_admin.length = 0; ADMIN_CLINICAL_GRANTS.clinic_admin.push('plans:read'); }
     expect(roleHasPermission(UserRole.clinic_admin, 'treatments:read')).toBe(false);
   });
 

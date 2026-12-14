@@ -119,7 +119,7 @@ function shadowed(route: Route, call: WebCall): boolean {
 }
 
 /** Calls that target controllers which are deliberately NOT mounted yet; the UI must not make them. */
-const UNAVAILABLE_PREFIXES = ['/treatments'];
+const UNAVAILABLE_PREFIXES: string[] = [];   // WP-TP-1 mounted /treatments; nothing is intentionally unavailable now
 
 describe('apps/web/src/lib/api.ts matches the mounted API', () => {
   const table = routeTable();
@@ -128,7 +128,8 @@ describe('apps/web/src/lib/api.ts matches the mounted API', () => {
   it('the route table was built from the mounted modules', () => {
     expect(table.length).toBeGreaterThan(100);
     expect(table.some((r) => r.verb === 'POST' && r.path === '/appointments/:id/reschedule')).toBe(true);
-    expect(table.some((r) => r.path.startsWith('/treatments') || r.path.startsWith('/users') || r.path.startsWith('/tenant'))).toBe(false);
+    expect(table.some((r) => r.path.startsWith('/users') || r.path.startsWith('/tenant'))).toBe(false);
+    expect(table.some((r) => r.verb === 'POST' && r.path === '/treatments/:id/items/:itemId/complete')).toBe(true);   // WP-TP-1
     expect(calls.length).toBeGreaterThan(80);
   });
 
@@ -154,21 +155,16 @@ describe('apps/web/src/lib/api.ts matches the mounted API', () => {
     expect(resolve(table, { verb: 'GET', path: '/patients/stats' })?.path).toBe('/patients/stats');   // not swallowed by /patients/:id
   });
 
-  describe('intentionally unavailable features', () => {
-    const treatmentCalls = calls.filter((c) => UNAVAILABLE_PREFIXES.some((p) => c.path.startsWith(p)));
+  describe('treatment plans (WP-TP-1) are mounted and the page is enabled', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../web/src/lib/api.ts'), 'utf8');
     const page = fs.readFileSync(path.resolve(__dirname, '../../web/src/app/(dashboard)/treatments/page.tsx'), 'utf8');
-
-    it('treatment calls exist only while the API does not mount them, and the flag says so', () => {
-      const mounted = table.some((r) => r.path.startsWith('/treatments'));
-      expect(src).toMatch(/TREATMENTS_API_AVAILABLE\s*=\s*false/);
-      expect(mounted).toBe(false);                      // if this fails: mount reviewed → flip the flag and update this test
-      expect(treatmentCalls.length).toBeGreaterThan(0);
+    it('the API mounts /treatments and the availability flag is true', () => {
+      expect(table.some((r) => r.path.startsWith('/treatments'))).toBe(true);
+      expect(src).toMatch(/TREATMENTS_API_AVAILABLE\s*=\s*true/);
+      expect(calls.filter((c) => c.path.startsWith('/treatments')).length).toBeGreaterThan(5);
     });
-    it('the treatments page shows an explicit unavailable state before issuing any request', () => {
-      expect(page).toContain('Treatment plans are not available yet');
-      expect(page.indexOf('!TREATMENTS_API_AVAILABLE')).toBeGreaterThan(-1);
-      expect(page.indexOf('!TREATMENTS_API_AVAILABLE')).toBeLessThan(page.indexOf('useQuery({'));
+    it('the page no longer shows the "not available" placeholder', () => {
+      expect(page).not.toContain('Treatment plans are not available yet');
     });
   });
 });

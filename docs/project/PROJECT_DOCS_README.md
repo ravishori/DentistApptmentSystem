@@ -32,7 +32,8 @@ Repository: `D:\ravishori\DentistAptSystem` (remote `origin` = `https://github.c
 | `ARCHITECTURE.md` | Technical architecture (modules, schema, APIs, multi-tenancy, scaling, security). |
 | `database/schema.prisma` | Authoritative data model. |
 | `database/README.md` | DDL file inventory, bootstrap procedure, canonical-type divergences, `pg_dump` cheat-sheet. |
-| `docs/database/DATABASE_GAP_ASSESSMENT.md` | Read-only gap findings. |
+| `docs/database/DATABASE_GAP_ASSESSMENT.md` | Read-only gap findings. **Broken reference (2026-12-12):** this file is not present in the repository (not tracked in git, not in `docs/database/`); the same applies to `DATABASE_REMEDIATION_PLAN.md` below. See `docs/audit/DOCUMENT_REGISTER.md`. |
+| `docs/audit/` | Audit documentation set (document register, classification map, findings, traceability, architecture audit, remediation log, dated snapshot). It cross-references `docs/PROJECT_FEATURE_STATUS.md` and does **not** hold a second feature register. |
 | `docs/database/DATABASE_REMEDIATION_PLAN.md` | R-01 … R-19 (schema baseline, canonical types, audit, RLS, backup, role separation). |
 | `docs/database/diagnostics/*.sql` | SELECT-only operator scripts. |
 | `docs/security/*` | Sensitive-data authorisation review, treatment-price policy, WhatsApp route inventory. |
@@ -67,3 +68,4 @@ In case of conflict between the documents above, the precedence for DentalEase v
 | 2026-11-29 | Added `docs/features/` index entry and companion rows for `database/README.md`, `docs/database/*`. Added **Feature designs** section. Reflects the new modular-feature discipline in `AGENTS.md` §6: new feature work drops a design doc here first, reuses the standing standards, and PR reviews cover the diff only (no repo-wide re-audits). First design: Advanced Dental Charting. **Documentation only.** | Documentation agent |
 | 2026-12-05 | Identified `docs/PROJECT_FEATURE_STATUS.md` as the canonical feature tracker (two-axis classification in §3A; maintenance rule in `AGENTS.md` §1). Documentation-only. | Documentation agent |
 | 2026-12-05 | Indexed the SEC-02 phase 1 report; master reporting documents reconciled. Documentation only. | Documentation agent |
+| 2026-12-12 | Added the `docs/audit/` pointer and noted that `DATABASE_GAP_ASSESSMENT.md` and `DATABASE_REMEDIATION_PLAN.md` are referenced but absent. Documentation only. | Documentation agent |

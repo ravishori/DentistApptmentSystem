@@ -217,12 +217,16 @@ export class RazorpayWebhookService {
     });
   }
 
-  /** A payment entity is acceptable evidence only with a real id, a positive amount and captured/authorized status. */
+  /**
+   * A payment entity is acceptable evidence of settled money only with a real id, a positive amount and status `captured`. `authorized` means the
+   * bank has only HELD the funds (they can still expire or be voided), so it is never booked; the later `payment.captured` event does that.
+   * An absent status is tolerated only because the carrying event type (payment.captured / payment_link.paid) is itself the capture confirmation.
+   */
   private isSettledPayment(p: any): boolean {
     return !!p
       && typeof p.id === 'string' && /^pay_[A-Za-z0-9]+$/.test(p.id)
       && Number.isFinite(p.amount) && p.amount > 0
-      && (p.status === undefined || ['captured', 'authorized'].includes(p.status));
+      && (p.status === undefined || p.status === 'captured');
   }
 
   // ── Utility ───────────────────────────────────────────────────────────────

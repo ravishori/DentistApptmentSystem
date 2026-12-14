@@ -137,6 +137,42 @@ describe('route security (no rate-limit pressure)', () => {
     });
   });
 
+  // WP-SEC-1: conversation history is patient PHI; reading needs `whatsapp:read` (held by the roles that hold `whatsapp:send`).
+  describe('conversation read routes: 5 roles x 2 routes', () => {
+    const CONV = '66666666-6666-4666-8666-666666666666';
+    const readRoutes: Array<[string, jest.Mock]> = [
+      ['/whatsapp/conversations', whatsapp.getConversations],
+      [`/whatsapp/conversations/${CONV}/messages`, whatsapp.getMessages],
+    ];
+    const matrix: Array<[string, number]> = [
+      ['assistant', 403], ['dentist', 200], ['receptionist', 200], ['clinic_admin', 200], ['super_admin', 200],
+    ];
+    beforeEach(() => { whatsapp.getConversations.mockResolvedValue({ data: [] }); whatsapp.getMessages.mockResolvedValue({ data: [] }); });
+
+    describe.each(readRoutes)('GET %s', (path, service) => {
+      it('rejects an unauthenticated caller with 401', async () => {
+        const r = await call(ctx.url, 'GET', path);
+        expect(r.status).toBe(401);
+        expect(service).not.toHaveBeenCalled();
+      });
+      it.each(matrix)('%s -> %i', async (role, status) => {
+        const r = await call(ctx.url, 'GET', path, { role });
+        expect(r.status).toBe(status);
+        if (status === 403) {
+          expect(JSON.stringify(r.json)).toContain('lacks permission: whatsapp:read');
+          expect(service).not.toHaveBeenCalled();
+        } else {
+          expect(service).toHaveBeenCalledTimes(1);
+          expect(service.mock.calls[0][0]).toBe(A);   // clinic comes from the token
+        }
+      });
+    });
+    it('the matrix covers every UserRole, so a role added later must be decided here', () => {
+      const { UserRole } = jest.requireActual('@prisma/client');
+      expect(matrix.map(([r]) => r).sort()).toEqual(Object.values(UserRole).sort());
+    });
+  });
+
   describe('consent is enforced on manual sends', () => {
     it('an opted-out / unknown recipient (service refuses) → 403 and NOTHING is sent', async () => {
       const { ForbiddenException } = await import('@nestjs/common');

@@ -130,7 +130,7 @@ d('SEC-03 PHI-core isolation on PostgreSQL (patients, appointments, EHR; HTTP, r
     const book = async (t: string) => must(`book ${t}`, await call(c, 'reception', 'POST', '/appointments', { patientId: c.patient, dentistId: c.users.dentist, date: monday, startTime: t, type: 'consultation' })).id as string;
     c.ids.a1 = await book('09:00'); c.ids.a2 = await book('09:30'); c.ids.a3 = await book('10:00');
     c.ids.visit = must('visit', await call(c, 'dentist', 'POST', `/patients/${c.patient}/ehr/visits`, { dentistId: c.users.dentist, visitDate: monday, chiefComplaint: `Pain ${c.mark}`, clinicalNotes: `Notes ${c.mark}` })).id;
-    must('tooth', await call(c, 'dentist', 'PATCH', `/patients/${c.patient}/ehr/chart/tooth/16`, { condition: 'decayed', notes: `Tooth ${c.mark}` }));
+    must('tooth', await call(c, 'dentist', 'PATCH', `/patients/${c.patient}/ehr/chart/tooth/16`, { condition: 'decayed', notes: `Tooth ${c.mark}`, reason: 'seed: initial charting' }));
     must('family', await call(c, 'reception', 'PATCH', `/patients/${c.patient2}/family-link`, { familyHeadId: c.patient, relationship: 'spouse' }));
   }
 
@@ -170,8 +170,8 @@ d('SEC-03 PHI-core isolation on PostgreSQL (patients, appointments, EHR; HTTP, r
     { name: 'PATCH appointments/slots/:slotId/unblock', role: 'admin', method: 'PATCH', path: (T) => `/appointments/slots/${T.ids.slotBlock}/unblock`, ok: [200] },
     // ── EHR and visits (nested routes bound to the patient in the URL)
     { name: 'GET ehr/chart', role: 'dentist', method: 'GET', path: (T) => `/patients/${T.patient}${ehr('/chart')}`, ok: [200] },
-    { name: 'PATCH ehr/chart/tooth/16', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}${ehr('/chart/tooth/16')}`, body: () => ({ condition: 'missing', notes: 'hijacked' }), ok: [200] },
-    { name: 'PATCH ehr/chart/bulk', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}${ehr('/chart/bulk')}`, body: () => ({ fdiNumbers: [11, 12], condition: 'missing' }), ok: [200] },
+    { name: 'PATCH ehr/chart/tooth/16', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}${ehr('/chart/tooth/16')}`, body: () => ({ condition: 'missing', notes: 'hijacked', reason: 'cross-tenant probe' }), ok: [200] },
+    { name: 'PATCH ehr/chart/bulk', role: 'dentist', method: 'PATCH', path: (T) => `/patients/${T.patient}${ehr('/chart/bulk')}`, body: () => ({ fdiNumbers: [11, 12], condition: 'missing', reason: 'cross-tenant probe' }), ok: [200] },
     { name: 'GET ehr/timeline', role: 'dentist', method: 'GET', path: (T) => `/patients/${T.patient}${ehr('/timeline')}`, ok: [200] },
     { name: 'GET ehr/timeline (own patient, ?clinicId=<B>)', list: 'own', role: 'dentist', method: 'GET', path: (T, me) => `/patients/${me.patient}${ehr('/timeline')}?clinicId=${T.id}`, ok: [200] },
     { name: 'POST ehr/visits (foreign patient)', role: 'dentist', method: 'POST', path: (T) => `/patients/${T.patient}${ehr('/visits')}`, body: (T, me) => ({ dentistId: me.users.dentist, visitDate: monday, chiefComplaint: 'x' }), ok: [201] },
@@ -302,7 +302,7 @@ d('SEC-03 PHI-core isolation on PostgreSQL (patients, appointments, EHR; HTTP, r
       expect(await count('visits', B.id)).toBe(before);
     });
     it('PATCH ehr tooth {clinicId: B} edits A\'s chart only', async () => {
-      const r = await call(A, 'dentist', 'PATCH', `/patients/${A.patient}/ehr/chart/tooth/17`, { condition: 'filled', notes: `own ${tag}`, clinicId: B.id });
+      const r = await call(A, 'dentist', 'PATCH', `/patients/${A.patient}/ehr/chart/tooth/17`, { condition: 'filled', notes: `own ${tag}`, reason: 'own-clinic write', clinicId: B.id });
       expect(r.status).toBe(200);
       expect((await q(`select condition::text c from teeth where clinic_id=$1::uuid and fdi_number=17 and chart_id=(select id from dental_charts where patient_id=$2::uuid)`, A.id, A.patient))[0].c).toBe('filled');
       expect((await q(`select count(*)::int n from teeth where clinic_id=$1::uuid and condition::text='filled'`, B.id))[0].n).toBe(0);

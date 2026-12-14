@@ -26,11 +26,11 @@ describe('prescriber labels: no doubled title', () => {
   });
 });
 
-describe('Treatments navigation follows treatments:read (SEC-02)', () => {
+describe('Treatments navigation follows plans:read (WP-TP-1)', () => {
   const has = (role?: string | null) => navFor(role).some((n) => n.label === 'Treatments');
-  it('only dentists are offered it', () => {
-    expect(has('dentist')).toBe(true);
-    for (const r of ['receptionist', 'assistant', 'clinic_admin', 'super_admin', 'mystery', '', null, undefined]) expect(has(r as any)).toBe(false);
+  it('dentists, receptionists and clinic administrators are offered it; nobody else', () => {
+    for (const r of ['dentist', 'receptionist', 'clinic_admin']) expect(has(r)).toBe(true);
+    for (const r of ['assistant', 'super_admin', 'mystery', '', null, undefined]) expect(has(r as any)).toBe(false);
   });
 });
 

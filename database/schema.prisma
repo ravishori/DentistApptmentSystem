@@ -323,6 +323,7 @@ model Clinic {
   subscriptions      ClinicSubscription[]
   users              User[]
   staffInvitations   StaffInvitation[]
+  invoiceCounters    InvoiceCounter[]
   patients           Patient[]
   familyGroups       FamilyGroup[]
   slots              AppointmentSlot[]
@@ -405,7 +406,9 @@ model User {
   bookedAppointments    Appointment[]          @relation("BookedByAppointments")
   cancelledAppointments Appointment[]          @relation("CancelledAppointments")
   slots                 AppointmentSlot[]
-  treatmentPlans        TreatmentPlan[]
+  treatmentPlans        TreatmentPlan[]        @relation("PlanDentist")
+  plansAccepted         TreatmentPlan[]        @relation("PlanAcceptedBy")
+  planItemsCompleted    TreatmentPlanItem[]    @relation("ItemCompletedBy")
   treatments            Treatment[]
   invoicesCreated       Invoice[]  @relation("InvoiceCreatedBy")
   invoicesOwned         Invoice[]  @relation("InvoiceDentist")
@@ -675,6 +678,7 @@ model TreatmentPlan {
   // netCost is a generated column in SQL; recompute in app or use raw query
   presentedAt   DateTime?           @map("presented_at") @db.Timestamptz(6)
   acceptedAt    DateTime?           @map("accepted_at") @db.Timestamptz(6)
+  acceptedById  String?             @map("accepted_by_id") @db.Uuid // WP-TP-1: staff member who recorded the patient's acceptance
   completedAt   DateTime?           @map("completed_at") @db.Timestamptz(6)
   cancelledAt   DateTime?           @map("cancelled_at") @db.Timestamptz(6)
   createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -682,7 +686,8 @@ model TreatmentPlan {
 
   clinic  Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   patient Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  dentist User     @relation(fields: [dentistId], references: [id])
+  dentist    User                @relation("PlanDentist", fields: [dentistId], references: [id])
+  acceptedBy User?               @relation("PlanAcceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
   items   TreatmentPlanItem[]
 
   @@index([clinicId])
@@ -704,12 +709,14 @@ model TreatmentPlanItem {
   // lineTotal is generated in SQL
   status          TreatmentStatus @default(planned)
   completedAt     DateTime?       @map("completed_at") @db.Timestamptz(6)
+  completedById   String?         @map("completed_by_id") @db.Uuid // WP-TP-1: staff member who completed the procedure
   completedApptId String?         @map("completed_appt_id") @db.Uuid
   sortOrder       Int             @default(0) @map("sort_order")
 
   treatmentPlan TreatmentPlan @relation(fields: [treatmentPlanId], references: [id], onDelete: Cascade)
   procedure     Procedure?    @relation(fields: [procedureId], references: [id])
   completedAppt Appointment?  @relation(fields: [completedApptId], references: [id])
+  completedBy   User?         @relation("ItemCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
 
   @@index([treatmentPlanId])
   @@map("treatment_plan_items")
@@ -857,6 +864,7 @@ model Payment {
   razorpayPaymentId String?       @unique @map("razorpay_payment_id")
   razorpaySignature String?       @map("razorpay_signature")
   transactionRef    String?       @map("transaction_ref")
+  idempotencyKey    String?       @map("idempotency_key")
   gatewayResponse   Json?         @map("gateway_response")
   notes             String?
   paidAt            DateTime?     @map("paid_at") @db.Timestamptz(6)
@@ -1511,7 +1519,7 @@ model AppErrorLog {
 /// E1: single-use, time-limited staff invitation. Only the SHA-256 hash of the token is stored. At most one OPEN invitation
 /// (consumed_at and revoked_at both null) per user is enforced by a partial unique index that exists in SQL only (Prisma cannot express it).
 model StaffInvitation {
-  id          String    @id @default(uuid()) @db.Uuid
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clinicId    String    @map("clinic_id") @db.Uuid
   userId      String    @map("user_id") @db.Uuid
   tokenHash   String    @unique @map("token_hash")
@@ -1523,11 +1531,23 @@ model StaffInvitation {
   lastSentAt  DateTime? @map("last_sent_at") @db.Timestamptz(6)
   sendCount   Int       @default(0) @map("send_count")
 
-  clinic    Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
-  user      User   @relation("InvitedStaff", fields: [clinicId, userId], references: [clinicId, id], onDelete: Cascade)
-  createdBy User?  @relation("InvitationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  clinic    Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user      User   @relation("InvitedStaff", fields: [clinicId, userId], references: [clinicId, id], onDelete: Cascade, onUpdate: NoAction, map: "staff_invitations_user_fk")
+  createdBy User?  @relation("InvitationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
-  @@index([clinicId, userId])
-  @@index([expiresAt])
+  @@index([clinicId, userId], map: "staff_invitations_clinic_user_idx")
+  @@index([expiresAt], map: "staff_invitations_expires_idx")
   @@map("staff_invitations")
+}
+
+/// WP-BILL-2B: last invoice sequence number issued per clinic and calendar year (allocated with an atomic upsert in the invoice transaction).
+model InvoiceCounter {
+  clinicId   String @map("clinic_id") @db.Uuid
+  year       Int    @db.SmallInt
+  lastNumber Int    @default(0) @map("last_number")
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([clinicId, year])
+  @@map("invoice_counters")
 }

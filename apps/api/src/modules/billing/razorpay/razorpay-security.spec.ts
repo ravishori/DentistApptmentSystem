@@ -90,6 +90,27 @@ describe('client-side payment verification', () => {
     fetchPayment.mockResolvedValue({ order_id: 'order_1', status: 'failed', amount: 100000 });
     await expect(mk(invoice()).verifyOrderPayment('c1', signed)).rejects.toThrow(/not completed/);
   });
+  it('an AUTHORIZED (not captured) payment is not booked: no payment recorded, invoice untouched, pending response', async () => {
+    fetchPayment.mockResolvedValue({ order_id: 'order_1', status: 'authorized', amount: 100000 });
+    const svc = mk(invoice());
+    const spy = jest.spyOn(svc, 'recordSuccessfulPayment').mockResolvedValue({} as any);
+    await expect(svc.verifyOrderPayment('c1', signed)).resolves.toMatchObject({ success: false, pending: true, status: 'authorized' });
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it.each(['failed', 'created', 'refunded', 'cancelled'])('a %s payment is rejected and never booked', async (status) => {
+    fetchPayment.mockResolvedValue({ order_id: 'order_1', status, amount: 100000 });
+    const svc = mk(invoice());
+    const spy = jest.spyOn(svc, 'recordSuccessfulPayment').mockResolvedValue({} as any);
+    await expect(svc.verifyOrderPayment('c1', signed)).rejects.toThrow(/not completed/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it('a captured payment is booked exactly once with the gateway amount', async () => {
+    fetchPayment.mockResolvedValue({ order_id: 'order_1', status: 'captured', amount: 100000 });
+    const svc = mk(invoice());
+    const spy = jest.spyOn(svc, 'recordSuccessfulPayment').mockResolvedValue({} as any);
+    await expect(svc.verifyOrderPayment('c1', signed)).resolves.toEqual({ success: true });
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
   it('is tenant scoped: another clinic cannot verify this invoice', async () => {
     await expect(mk(invoice()).verifyOrderPayment('c2', signed)).rejects.toThrow(/not found/i);
   });

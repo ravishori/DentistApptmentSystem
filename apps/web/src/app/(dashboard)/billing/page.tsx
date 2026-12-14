@@ -30,6 +30,7 @@ import { formatDate, formatCurrency } from '@/lib/utils';
 import { ModalBehavior } from '@/components/ui/modal-behavior';
 import { useAuth } from '@/lib/auth';
 import { hasPermission } from '@/lib/permissions';
+import { TAX_OPTIONS, TaxSelection, taxPercentForSubmit } from '@/lib/invoice-tax';
 
 // ── Create Invoice Modal ──────────────────────────────────────────────────────
 function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
@@ -38,6 +39,7 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
   const [appointmentId, setAppointmentId] = useState('');
   const [items, setItems] = useState([{ description: '', unitPrice: '', quantity: '1' }]);
   const [saving, setSaving] = useState(false);
+  const [taxPct, setTaxPct] = useState<TaxSelection>('');   // no default GST rate: the user must choose (0 % is a valid choice)
 
   const addItem = () => setItems((i) => [...i, { description: '', unitPrice: '', quantity: '1' }]);
   const removeItem = (idx: number) => setItems((i) => i.filter((_, j) => j !== idx));
@@ -45,12 +47,14 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
     setItems((i) => i.map((item, j) => j === idx ? { ...item, [field]: val } : item));
 
   const subtotal = items.reduce((sum, i) => sum + parseFloat(i.unitPrice || '0') * parseInt(i.quantity || '1', 10), 0);
-  const gst = subtotal * 0.18;
+  const taxRate = taxPercentForSubmit(taxPct) ?? 0;   // estimate only; the server recalculates
+  const gst = subtotal * taxRate / 100;
   const total = subtotal + gst;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patientId) { toast.error('Select a patient'); return; }
+    if (taxPercentForSubmit(taxPct) === null) { toast.error('Select a GST rate (0% is allowed)'); return; }
     setSaving(true);
     try {
       await billingApi.createInvoice({
@@ -61,6 +65,7 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
           unitPrice: parseFloat(i.unitPrice),
           quantity: parseInt(i.quantity, 10),
         })),
+        taxPercent: taxPercentForSubmit(taxPct) as number,
       });
       toast.success('Invoice created');
       onSuccess();
@@ -129,13 +134,23 @@ function CreateInvoiceModal({ onClose, onSuccess }: { onClose: () => void; onSuc
               </div>
             </div>
 
+            <div>
+              <label className="label" htmlFor={`${uid}-gst`}>GST rate *</label>
+              <select id={`${uid}-gst`} value={taxPct} required
+                onChange={(e) => setTaxPct(e.target.value === '' ? '' : Number(e.target.value))}
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                <option value="">Select GST rate…</option>
+                {TAX_OPTIONS.map((t) => <option key={t} value={t}>{t}% GST</option>)}
+              </select>
+            </div>
+
             <div className="bg-slate-50 rounded-xl p-4 space-y-1.5">
               <div className="flex justify-between text-sm">
                 <span className="text-slate-600">Subtotal</span>
                 <span className="font-medium">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-sm">
-                <span className="text-slate-600">GST (18%)</span>
+                <span className="text-slate-600">GST ({taxPct === '' ? 'select a rate' : `${taxRate}%`})</span>
                 <span className="font-medium">{formatCurrency(gst)}</span>
               </div>
               <Separator className="my-1" />

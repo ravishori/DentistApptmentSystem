@@ -14,15 +14,29 @@
  * Replaces the database trigger sync_invoice_paid(), which cannot work (enum/text mismatch) and is removed by the
  * dated migration once every writer goes through this service.
  */
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { MAX_AMOUNT_PAISE, MoneyError, paiseToDecimal, toPaise, toPaiseStrict } from '../../common/money';
 
 type Tx = Prisma.TransactionClient;
 
-/** Integer paise: all arithmetic is done on integers so 0.1 + 0.2 style drift cannot reach the database. */
-const paise = (v: unknown): number => Math.round(Number(v) * 100);
+/** Integer paise: all arithmetic is done on integers so 0.1 + 0.2 style drift cannot reach the database. Shared exact parser (common/money.ts). */
+const paise = (v: unknown): number => toPaise(v);
 const rupees = (p: number): number => p / 100;
+
+/**
+ * The canonical amount (WP-BILL-1A). A payment or refund amount is converted to integer paise EXACTLY ONCE, here, and rejected when it has more
+ * than two decimals or is not a finite number. Every write that follows (payment row, invoice paid/balance, patient balance) is derived from
+ * that one integer via `paiseToDecimal`, so the raw input can never disagree with the rounded value the ledger reasoned about.
+ */
+function canonicalPaise(v: unknown, label: string): number {
+  let p: number;
+  try { p = toPaiseStrict(v, label); } catch (e) { throw new BadRequestException(e instanceof MoneyError ? e.message : `${label} is invalid`); }
+  if (p <= 0) throw new BadRequestException(`${label} must be greater than zero`);
+  if (p > MAX_AMOUNT_PAISE) throw new BadRequestException(`${label} exceeds the maximum amount`);
+  return p;
+}
 
 /** Invoice states that accept ordinary settlement. */
 const SETTLEABLE = ['sent', 'overdue', 'partially_paid'] as const;
@@ -45,6 +59,8 @@ export interface PaymentInput {
   razorpayPaymentId?: string;
   razorpaySignature?: string;
   transactionRef?: string;
+  /** Request-level Idempotency-Key (manual payments). Same key + same invoice/amount/method = replay; anything else with that key = 409. */
+  idempotencyKey?: string;
   notes?:     string;
   paidAt?:    Date;
   recordedById?: string;
@@ -79,8 +95,8 @@ export class BillingLedgerService {
   // ── Payment ───────────────────────────────────────────────────────────────
 
   async recordPayment(input: PaymentInput): Promise<PaymentResult> {
-    const amountP = paise(input.amount);
-    if (!Number.isFinite(amountP) || amountP <= 0) throw new BadRequestException('Payment amount must be greater than zero');
+    const amountP   = canonicalPaise(input.amount, 'Payment amount');
+    const amountDec = paiseToDecimal(amountP);   // the ONE decimal form of this payment: payment row, invoice and patient balance all use it
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -97,14 +113,36 @@ export class BillingLedgerService {
           if (existing) return { outcome: 'duplicate', payment: existing } as const;
         }
 
+        // WP-BILL-2D: request-level idempotency key (works for cash too). Runs under the invoice lock, so concurrent replays on one invoice are serialised.
+        // A key already used on another invoice is not serialised by this lock; the partial unique index (clinic_id, idempotency_key) is the backstop (P2002 -> 409).
+        if (input.source === 'manual' && input.idempotencyKey) {
+          const prior = await tx.payment.findFirst({ where: { clinicId: input.clinicId, idempotencyKey: input.idempotencyKey } });
+          if (prior) {
+            if (prior.invoiceId === input.invoiceId && prior.method === (input.method as any) && prior.amount.toFixed(2) === amountDec) {
+              return { outcome: 'duplicate', payment: prior } as const;
+            }
+            throw new ConflictException('Idempotency-Key was already used for a different payment');
+          }
+        }
+
+        // WP-BILL-2C: a manual payment that carries a transaction reference (UPI id, cheque number, card slip) is idempotent per invoice + method + reference:
+        // a retried or double-submitted request finds the first row (after the same invoice lock) and is not recorded again. Payments WITHOUT a reference
+        // (e.g. cash) cannot be told apart from two genuine equal payments; those are only deduplicated through an Idempotency-Key (WP-BILL-2D).
+        if (input.source === 'manual' && input.transactionRef?.trim()) {
+          const same = await tx.payment.findFirst({
+            where: { clinicId: input.clinicId, invoiceId: input.invoiceId, method: input.method as any, transactionRef: input.transactionRef.trim(), status: 'success' },
+          });
+          if (same) return { outcome: 'duplicate', payment: same } as const;
+        }
+
         const paidP    = paise(invoice.paidAmount);
         const totalP   = paise(invoice.totalAmount);
         const balanceP = paise(invoice.balanceAmount);
         const base = {
           clinicId: input.clinicId, invoiceId: input.invoiceId, patientId: invoice.patientId,
-          amount: input.amount, method: input.method as any, status: 'success' as const,
+          amount: amountDec, method: input.method as any, status: 'success' as const,
           razorpayOrderId: input.razorpayOrderId, razorpayPaymentId: input.razorpayPaymentId, razorpaySignature: input.razorpaySignature,
-          transactionRef: input.transactionRef, notes: input.notes, recordedById: input.recordedById,
+          transactionRef: input.transactionRef?.trim() || input.transactionRef, idempotencyKey: input.source === 'manual' ? input.idempotencyKey : undefined, notes: input.notes, recordedById: input.recordedById,
           paidAt: input.paidAt ?? new Date(),
         };
 
@@ -123,7 +161,7 @@ export class BillingLedgerService {
               invoice_refunded: 'Cannot record a payment on a refunded invoice',
               invoice_draft: 'Cannot record a payment on a draft invoice; send the invoice first',
               invoice_already_paid: 'Invoice is already fully paid',
-              overpayment: `Amount ${input.amount} exceeds balance ${rupees(balanceP)}`,
+              overpayment: `Amount ${amountDec} exceeds balance ${paiseToDecimal(balanceP)}`,
               refund_of_flagged_payment: '',
             };
             throw new BadRequestException(msg[blocked]);
@@ -147,11 +185,11 @@ export class BillingLedgerService {
         await tx.invoice.update({
           where: { id: input.invoiceId },
           data: {
-            paidAmount: rupees(newPaidP), balanceAmount: rupees(newBalanceP), status,
+            paidAmount: paiseToDecimal(newPaidP), balanceAmount: paiseToDecimal(newBalanceP), status,
             ...(status === 'paid' && { paidAt: new Date() }),
           },
         });
-        await tx.patient.update({ where: { id: invoice.patientId }, data: { outstandingBalance: { decrement: input.amount } } });
+        await tx.patient.update({ where: { id: invoice.patientId }, data: { outstandingBalance: { decrement: amountDec } } });
         return { outcome: 'applied', payment, status, balance: rupees(newBalanceP), patientId: invoice.patientId } as const;
       });
     } catch (err) {
@@ -160,6 +198,15 @@ export class BillingLedgerService {
         this.logger.warn(`Duplicate payment ignored: ${input.razorpayPaymentId}`);
         const payment = await this.prisma.payment.findFirst({ where: { razorpayPaymentId: input.razorpayPaymentId } });
         return payment ? { outcome: 'duplicate', payment } : { outcome: 'ignored' };
+      }
+      // WP-BILL-2D follow-up: two requests racing the same Idempotency-Key on DIFFERENT invoices are not serialised by an invoice lock; the partial
+      // unique index rejects the loser. That is a client conflict (409), never an unhandled 500. The transaction already rolled back, so nothing was written.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' && input.source === 'manual' && input.idempotencyKey) {
+        const prior = await this.prisma.payment.findFirst({ where: { clinicId: input.clinicId, idempotencyKey: input.idempotencyKey } });
+        if (prior && prior.invoiceId === input.invoiceId && prior.method === (input.method as any) && prior.amount.toFixed(2) === amountDec) {
+          return { outcome: 'duplicate', payment: prior } as const;
+        }
+        throw new ConflictException('Idempotency-Key was already used for a different payment');
       }
       throw err;
     }
@@ -173,8 +220,11 @@ export class BillingLedgerService {
    * Refund rows written before this service existed carry no link: for those only the invoice-level cap (refund <= paid) applies.
    */
   async recordRefund(p: { clinicId: string; razorpayRefundId: string; razorpayPaymentId: string; amountRefunded: number }): Promise<RefundResult> {
-    const refundP = paise(p.amountRefunded);
-    if (!Number.isFinite(refundP) || refundP <= 0) return { outcome: 'rejected', reason: 'non-positive refund amount' };
+    let refundP: number;
+    try { refundP = toPaiseStrict(p.amountRefunded, 'refund amount'); }
+    catch (e) { return { outcome: 'rejected', reason: e instanceof MoneyError && /decimal places/.test(e.message) ? 'refund amount has more than 2 decimal places' : 'non-positive refund amount' }; }
+    if (refundP <= 0 || refundP > MAX_AMOUNT_PAISE) return { outcome: 'rejected', reason: 'non-positive refund amount' };
+    const refundDec = paiseToDecimal(refundP);   // canonical: refund row (negated), invoice and patient balance all derive from refundP
 
     const original = await this.prisma.payment.findFirst({ where: { razorpayPaymentId: p.razorpayPaymentId, clinicId: p.clinicId } });
     if (!original) return { outcome: 'rejected', reason: 'unknown original payment' };
@@ -198,7 +248,7 @@ export class BillingLedgerService {
 
         const rowData = {
           clinicId: p.clinicId, invoiceId: original.invoiceId, patientId: original.patientId,
-          amount: -p.amountRefunded, method: 'razorpay' as const, status: 'refunded' as const,
+          amount: paiseToDecimal(-refundP), method: 'razorpay' as const, status: 'refunded' as const,
           razorpayOrderId: original.razorpayOrderId, razorpayPaymentId: p.razorpayRefundId,
           transactionRef: p.razorpayPaymentId, paidAt: new Date(), refundedAt: new Date(),
         };
@@ -222,15 +272,15 @@ export class BillingLedgerService {
         await tx.invoice.update({
           where: { id: original.invoiceId },
           data: cancelled
-            ? { paidAmount: rupees(newPaidP) }                    // cancelled stays cancelled; its outstanding balance was already released
+            ? { paidAmount: paiseToDecimal(newPaidP) }                    // cancelled stays cancelled; its outstanding balance was already released
             : {
-                paidAmount: rupees(newPaidP), balanceAmount: rupees(Math.max(0, totalP - newPaidP)),
+                paidAmount: paiseToDecimal(newPaidP), balanceAmount: paiseToDecimal(Math.max(0, totalP - newPaidP)),
                 status: newPaidP === 0 ? 'refunded' : 'partially_paid',
                 paidAt: null,
               },
         });
         if (!cancelled && original.patientId) {
-          await tx.patient.update({ where: { id: original.patientId }, data: { outstandingBalance: { increment: p.amountRefunded } } });
+          await tx.patient.update({ where: { id: original.patientId }, data: { outstandingBalance: { increment: refundDec } } });
         }
         return { outcome: 'applied', payment, invoiceId: original.invoiceId, patientId: original.patientId } as const;
       });
@@ -254,7 +304,7 @@ export class BillingLedgerService {
       if (invoice.status === 'cancelled') throw new BadRequestException('Invoice is already cancelled');
       await tx.invoice.update({ where: { id: invoiceId }, data: { status: 'cancelled' } });
       // Release the outstanding balance that was reserved when the invoice was created
-      await tx.patient.update({ where: { id: invoice.patientId }, data: { outstandingBalance: { decrement: Number(invoice.balanceAmount) } } });
+      await tx.patient.update({ where: { id: invoice.patientId }, data: { outstandingBalance: { decrement: paiseToDecimal(paise(invoice.balanceAmount)) } } });
       return { success: true };
     });
   }

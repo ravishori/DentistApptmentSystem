@@ -11,7 +11,7 @@ export const NAV: NavItem[] = [
   { href: '/dashboard',    label: 'Dashboard',    icon: LayoutDashboard, requires: 'analytics:read' },
   { href: '/appointments', label: 'Appointments',  icon: Calendar },
   { href: '/patients',     label: 'Patients',      icon: Users, requires: 'patients:read' },
-  { href: '/treatments',   label: 'Treatments',    icon: Stethoscope, requires: 'treatments:read' },
+  { href: '/treatments',   label: 'Treatments',    icon: Stethoscope, requires: 'plans:read' },
   { href: '/billing',      label: 'Billing',       icon: Receipt, requires: 'billing:read' },
   { href: '/clinic',       label: 'Clinic Mgmt',   icon: Building2 },
   { href: '/whatsapp',     label: 'WhatsApp',      icon: MessageCircle },

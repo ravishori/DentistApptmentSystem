@@ -1,6 +1,7 @@
 'use client';
 import React, { useState, useEffect } from 'react';
 import { billingApi, patientsApi, packagesApi } from '@/lib/api';
+import { TAX_OPTIONS, TaxSelection, taxPercentForSubmit, taxSelectionFromPackage } from '@/lib/invoice-tax';
 
 interface LineItem {
   description:     string;
@@ -22,7 +23,7 @@ export function InvoiceBuilder({ onCreated }: Props) {
   const [packageId,     setPackageId]       = useState('');
   const [items,         setItems]           = useState<LineItem[]>([emptyLine()]);
   const [discountPct,   setDiscountPct]     = useState(0);
-  const [taxPct,        setTaxPct]          = useState(18);
+  const [taxPct,        setTaxPct]          = useState<TaxSelection>('');   // no default rate: the user must choose
   const [dueDate,       setDueDate]         = useState('');
   const [notes,         setNotes]           = useState('');
   const [appointmentId, setAppointmentId]   = useState('');
@@ -61,7 +62,7 @@ export function InvoiceBuilder({ onCreated }: Props) {
       discountPercent: 0,
     }));
     setItems(pkgItems.length ? pkgItems : [emptyLine()]);
-    setTaxPct(Number(pkg.taxPercent ?? 18));
+    setTaxPct(taxSelectionFromPackage(pkg.taxPercent));
   }, [packageId, packages]);
 
   const addLine = () => setItems(prev => [...prev, emptyLine()]);
@@ -80,7 +81,8 @@ export function InvoiceBuilder({ onCreated }: Props) {
   }, 0);
   const discountAmount = subtotal * discountPct / 100;
   const taxable        = subtotal - discountAmount;
-  const taxAmount      = taxable * taxPct / 100;
+  const taxRate        = taxPercentForSubmit(taxPct) ?? 0;   // estimate only; the server recalculates
+  const taxAmount      = taxable * taxRate / 100;
   const cgst           = taxAmount / 2;
   const sgst           = taxAmount - cgst;
   const total          = taxable + taxAmount;
@@ -91,6 +93,7 @@ export function InvoiceBuilder({ onCreated }: Props) {
     if (items.some(it => !it.description || it.unitPrice <= 0)) {
       setError('All line items need a description and price'); return;
     }
+    if (taxPercentForSubmit(taxPct) === null) { setError('Select a GST rate (0% is allowed) before creating the invoice'); return; }
     setError('');
     setSubmitting(true);
     try {
@@ -105,7 +108,7 @@ export function InvoiceBuilder({ onCreated }: Props) {
           discountPercent: it.discountPercent,
         })),
         discountPercent: discountPct,
-        taxPercent:      taxPct,
+        taxPercent:      taxRate,
         dueDate:         dueDate || undefined,
         notes:           notes || undefined,
       });
@@ -282,10 +285,11 @@ export function InvoiceBuilder({ onCreated }: Props) {
               <label className="text-xs text-slate-500">GST %</label>
               <select
                 value={taxPct}
-                onChange={e => setTaxPct(Number(e.target.value))}
+                onChange={e => setTaxPct(e.target.value === '' ? '' : Number(e.target.value))}
                 className="mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
               >
-                {[0, 5, 12, 18, 28].map(t => (
+                <option value="">Select GST rate…</option>
+                {TAX_OPTIONS.map(t => (
                   <option key={t} value={t}>{t}% GST</option>
                 ))}
               </select>
@@ -328,14 +332,14 @@ export function InvoiceBuilder({ onCreated }: Props) {
                 <span>−₹{discountAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
               </div>
             )}
-            {taxPct > 0 && (
+            {taxRate > 0 && (
               <>
                 <div className="flex justify-between text-slate-500 text-xs">
-                  <span>CGST ({taxPct / 2}%)</span>
+                  <span>CGST ({taxRate / 2}%)</span>
                   <span>₹{cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-slate-500 text-xs">
-                  <span>SGST ({taxPct / 2}%)</span>
+                  <span>SGST ({taxRate / 2}%)</span>
                   <span>₹{sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                 </div>
               </>

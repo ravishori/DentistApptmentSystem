@@ -65,7 +65,7 @@ async function call(method: string, path: string, role?: string, body?: unknown)
 const E = `/patients/${PAT}/ehr`;
 const READS: [string, string][] = [['GET', `${E}/chart`], ['GET', `${E}/timeline`], ['GET', `${E}/visits/${VIS}`]];
 const WRITES: [string, string, unknown][] = [
-  ['PATCH', `${E}/chart/tooth/11`, { condition: 'healthy' }], ['POST', `${E}/visits`, { dentistId: VIS, visitDate: '2026-12-05', chiefComplaint: 'pain' }],
+  ['PATCH', `${E}/chart/tooth/11`, { condition: 'healthy', reason: 'Charting update' }], ['POST', `${E}/visits`, { dentistId: VIS, visitDate: '2026-12-05', chiefComplaint: 'pain' }],
   ['PATCH', `${E}/visits/${VIS}`, { clinicalNotes: 'n' }], ['POST', `${E}/visits/${VIS}/diagnoses`, { description: 'caries' }],
 ];
 

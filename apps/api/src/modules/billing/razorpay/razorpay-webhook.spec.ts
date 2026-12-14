@@ -99,6 +99,19 @@ describe('payment.captured evidence rules', () => {
     await deliver(captured());
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ razorpayPaymentId: 'pay_AbC123', amountPaid: 500 }));
   });
+  it('does NOT book authorized, created, failed, refunded or cancelled payment entities (only captured)', async () => {
+    const { deliver, record } = setup();
+    for (const status of ['authorized', 'created', 'failed', 'refunded', 'cancelled']) {
+      await deliver(captured({ status }));
+      await deliver(linkPaid({ payment: payment({ status }) }));
+    }
+    expect(record).not.toHaveBeenCalled();
+  });
+  it('payment.failed never books a payment', async () => {
+    const { deliver, record } = setup();
+    await deliver({ event: 'payment.failed', payload: { payment: { entity: { ...payment({ status: 'failed' }), order_id: 'order_1', notes } } } });
+    expect(record).not.toHaveBeenCalled();
+  });
   it('ignores unsettled or id-less captured events', async () => {
     const { deliver, record } = setup();
     await deliver(captured({ status: 'failed' }));

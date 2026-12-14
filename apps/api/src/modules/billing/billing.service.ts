@@ -10,6 +10,8 @@ import { Prisma } from '@prisma/client';
 import { BillingLedgerService } from './billing-ledger.service';
 import { unflaggedPaymentWhere } from './reconciliation';
 import { BillingActor, assertBillingActor, invoiceOwnerScope } from './billing-privacy';
+import { calculateInvoice } from './invoice-calculation';
+import { MoneyError, basisPointsToDecimal, paiseToDecimal } from '../../common/money';
 
 @Injectable()
 export class BillingService {
@@ -21,10 +23,19 @@ export class BillingService {
     private readonly ledger:  BillingLedgerService,
   ) {}
 
-  private async nextInvoiceNumber(clinicId: string): Promise<string> {
-    const year  = new Date().getFullYear();
-    const count = await this.prisma.invoice.count({ where: { clinicId } });
-    return `INV-${year}-${String(count + 1).padStart(5, '0')}`;
+  /**
+   * WP-BILL-2B: next INV-YYYY-NNNNN for this clinic and calendar year, from the per-clinic counter table. ONE atomic upsert: the conflict row lock
+   * serialises concurrent creations in the same clinic until the surrounding transaction ends, so numbers are unique and gap-free per commit, and a
+   * rolled-back invoice also rolls its number back. Must run inside the invoice-creation transaction (`tx`).
+   */
+  private async allocateInvoiceNumber(tx: Prisma.TransactionClient, clinicId: string): Promise<string> {
+    const year = new Date().getFullYear();
+    const rows = await tx.$queryRaw<{ last_number: number }[]>(
+      Prisma.sql`INSERT INTO invoice_counters (clinic_id, year, last_number) VALUES (${clinicId}::uuid, ${year}::smallint, 1)
+                 ON CONFLICT (clinic_id, year) DO UPDATE SET last_number = invoice_counters.last_number + 1
+                 RETURNING last_number`,
+    );
+    return `INV-${year}-${String(rows[0].last_number).padStart(5, '0')}`;
   }
 
   // ── Create invoice ────────────────────────────────────────────────────────
@@ -49,70 +60,75 @@ export class BillingService {
       ownerId = dentist.id;
     }
 
-    const invoiceNumber = await this.nextInvoiceNumber(clinicId);
+    // WP-BILL-1: integer-paise calculation (see invoice-calculation.ts for the rounding policy). Invalid money input is a 400, never a silent fix.
+    let calc: ReturnType<typeof calculateInvoice>;
+    try {
+      calc = calculateInvoice({ items: dto.items, discountPercent: dto.discountPercent, taxPercent: dto.taxPercent });
+    } catch (e) {
+      if (e instanceof MoneyError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    const dec = paiseToDecimal;   // exact two-decimal strings: Prisma passes them to NUMERIC(_,2) unchanged
+    const lines = dto.items.map((item, i) => ({
+      description:     item.description,
+      toothNumber:     item.toothNumber,
+      quantity:        calc.lines[i].quantity,
+      unitPrice:       dec(calc.lines[i].unitPricePaise),
+      discountPercent: basisPointsToDecimal(calc.lines[i].discountBp),
+      lineTotal:       dec(calc.lines[i].lineTotalPaise),
+    }));
+    const totalAmount = dec(calc.totalPaise);
 
-    // Calculate line totals and subtotal
-    let subtotal = 0;
-    const lines = dto.items.map((item) => {
-      const lineTotal = item.quantity * item.unitPrice * (1 - (item.discountPercent ?? 0) / 100);
-      subtotal += lineTotal;
-      return {
-        description:     item.description,
-        toothNumber:     item.toothNumber,
-        quantity:        item.quantity,
-        unitPrice:       item.unitPrice,
-        discountPercent: item.discountPercent ?? 0,
-        lineTotal,
-      };
+    // WP-BILL-2A: invoice header, line items, the patient's outstanding balance and the invoice number are ONE transaction: all succeed or none do.
+    // The patient row is locked (tenant-scoped) first, so concurrent invoices for one patient serialise their balance updates; the counter upsert
+    // then serialises numbering per clinic. Lock order is always patient -> counter; payments lock invoice -> patient, and a new invoice is invisible
+    // to them until commit, so no cycle exists.
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT id FROM patients WHERE id = ${dto.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR UPDATE`,
+      );
+      if (locked.length === 0) throw new NotFoundException('Patient not found');
+
+      const invoiceNumber = await this.allocateInvoiceNumber(tx, clinicId);
+
+      const invoice = await tx.invoice.create({
+        data: {
+          clinicId,
+          invoiceNumber,
+          patientId:      dto.patientId,
+          appointmentId:  dto.appointmentId,
+          dentistId:      ownerId,
+          invoiceDate:    new Date(),
+          dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
+          subtotal:       dec(calc.subtotalPaise),
+          discountPercent: basisPointsToDecimal(calc.discountBp),
+          discountAmount: dec(calc.discountPaise),
+          taxPercent:     basisPointsToDecimal(calc.taxBp),
+          taxAmount:      dec(calc.taxPaise),
+          cgst:           dec(calc.cgstPaise),
+          sgst:           dec(calc.sgstPaise),
+          igst:          '0.00',
+          totalAmount,
+          paidAmount:    '0.00',
+          balanceAmount: totalAmount,
+          notes:         dto.notes,
+          status:        'draft',
+          items: { create: lines },
+        },
+        include: {
+          items:   true,
+          patient: { select: { id: true, fullName: true, phone: true } },
+        },
+      });
+
+      const bumped = await tx.patient.updateMany({
+        where: { id: dto.patientId, clinicId },
+        data:  { outstandingBalance: { increment: totalAmount } },
+      });
+      if (bumped.count !== 1) throw new NotFoundException('Patient not found');   // rolls the whole transaction back
+
+      return invoice;
     });
-
-    const discountPercent = dto.discountPercent ?? 0;
-    const discountAmount  = subtotal * discountPercent / 100;
-    const taxPercent      = dto.taxPercent ?? 18;
-    const taxableAmount   = subtotal - discountAmount;
-    const taxAmount       = taxableAmount * taxPercent / 100;
-    const totalAmount     = taxableAmount + taxAmount;
-    // Split GST: CGST + SGST for intra-state; IGST for inter-state (default intra-state)
-    const cgst = Math.round(taxAmount / 2 * 100) / 100;
-    const sgst = Math.round((taxAmount - cgst) * 100) / 100;
-
-    const invoice = await this.prisma.invoice.create({
-      data: {
-        clinicId,
-        invoiceNumber,
-        patientId:      dto.patientId,
-        appointmentId:  dto.appointmentId,
-        dentistId:      ownerId,
-        invoiceDate:    new Date(),
-        dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
-        subtotal,
-        discountPercent,
-        discountAmount,
-        taxPercent,
-        taxAmount,
-        cgst,
-        sgst,
-        igst:          0,
-        totalAmount,
-        paidAmount:    0,
-        balanceAmount: totalAmount,
-        notes:         dto.notes,
-        status:        'draft',
-        items: { create: lines },
-      },
-      include: {
-        items:   true,
-        patient: { select: { id: true, fullName: true, phone: true } },
-      },
-    });
-
-    // Update patient outstanding balance
-    await this.prisma.patient.update({
-      where: { id: dto.patientId },
-      data:  { outstandingBalance: { increment: totalAmount } },
-    });
-
-    return invoice;
   }
 
   // ── List invoices ─────────────────────────────────────────────────────────
@@ -196,14 +212,20 @@ export class BillingService {
     invoiceId: string,
     dto: RecordManualPaymentDto,
     userId?: string,
+    idempotencyKey?: string,
   ) {
     // All validation (draft/cancelled/refunded/paid, overpayment), the payment row, the invoice update and the patient balance
     // happen in one locked transaction inside the ledger service.
     const r = await this.ledger.recordPayment({
       clinicId, invoiceId, source: 'manual', amount: dto.amount, method: dto.method,
-      transactionRef: dto.transactionRef, notes: dto.notes,
+      transactionRef: dto.transactionRef, idempotencyKey, notes: dto.notes,
       paidAt: dto.paidAt ? new Date(dto.paidAt) : undefined, recordedById: userId,
     });
+    if (r.outcome === 'duplicate') {
+      // Idempotent retry (same Idempotency-Key, or same transaction reference on this invoice): report the current state, record nothing, emit nothing.
+      const cur = await this.prisma.invoice.findFirst({ where: { id: invoiceId, clinicId }, select: { balanceAmount: true, status: true } });
+      return { success: true, duplicate: true, newBalance: cur ? Number(cur.balanceAmount) : undefined, status: cur?.status };
+    }
     if (r.outcome !== 'applied') throw new BadRequestException('Payment could not be applied');
 
     this.emitter.emit('payment.manual', { invoiceId, clinicId, amount: dto.amount, method: dto.method });

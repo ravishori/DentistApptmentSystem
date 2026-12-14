@@ -14,8 +14,8 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateVisitDto, UpdateVisitDto, DiagnosisItemDto } from './dto/create-visit.dto';
-import { UpdateToothDto, BulkUpdateToothDto } from './dto/update-tooth.dto';
-import { ALL_FDI } from './fdi';
+import { UpdateToothDto, BulkUpdateToothDto, AMENDMENT_REASON_MIN, AMENDMENT_REASON_MAX } from './dto/update-tooth.dto';
+import { ALL_FDI, SUPPORTED_FDI, isSupportedFdi, isPrimaryFdi } from './fdi';
 import { ClinicalActor, assertClinicalActor, assertClinicalPatientAccess, ownClinicalScope } from '../patients/clinical-access';
 
 /** Roles that may be named as the dentist of a visit: the same set the prescription service accepts as a prescriber. */
@@ -24,7 +24,7 @@ const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === 'P2
 /** The visit date is a calendar date: take its YYYY-MM-DD part (a full timestamp must not shift the day by the server zone). */
 const calendarDate = (iso: string) => new Date(`${iso.slice(0, 10)}T00:00:00.000Z`);
 
-type ToothPatch = { condition: UpdateToothDto['condition']; affectedSurfaces?: UpdateToothDto['affectedSurfaces']; notes?: string };
+type ToothPatch = { condition: UpdateToothDto['condition']; affectedSurfaces?: UpdateToothDto['affectedSurfaces']; notes?: string; reason: string };
 
 @Injectable()
 export class EhrService {
@@ -59,12 +59,12 @@ export class EhrService {
     }
   }
 
-  /** Update a single tooth's condition, surfaces, and notes. Records history. */
+  /** Update a single tooth's condition, surfaces, and notes. A reason is required; history keeps the superseded state, the reason, the actor and the time. */
   async updateTooth(clinicId: string, patientId: string, fdiNumber: number, dto: UpdateToothDto, actor: ClinicalActor) {
     this.assertFdi(fdiNumber);
     this.rejectUnsupported(dto);
     const chart = await this.getOrCreateChart(clinicId, patientId, actor);
-    const [updated] = await this.prisma.$transaction((tx) => this.applyTeeth(tx, chart, [fdiNumber], dto));
+    const [updated] = await this.prisma.$transaction((tx) => this.applyTeeth(tx, chart, [fdiNumber], dto, actor));
     this.logger.log(`Tooth ${fdiNumber} updated to ${dto.condition} for patient ${patientId}`);
     return updated;
   }
@@ -75,22 +75,31 @@ export class EhrService {
    */
   async bulkUpdateTeeth(clinicId: string, patientId: string, dto: BulkUpdateToothDto, actor: ClinicalActor) {
     const fdis = [...new Set(dto.fdiNumbers ?? [])].sort((a, b) => a - b);
-    if (!fdis.length || fdis.length > ALL_FDI.length) throw new BadRequestException('fdiNumbers must list between 1 and 32 teeth');
+    if (!fdis.length || fdis.length > SUPPORTED_FDI.length) throw new BadRequestException(`fdiNumbers must list between 1 and ${SUPPORTED_FDI.length} teeth`);
     fdis.forEach((n) => this.assertFdi(n));
     const chart = await this.getOrCreateChart(clinicId, patientId, actor);
-    return this.prisma.$transaction((tx) => this.applyTeeth(tx, chart, fdis, dto));
+    return this.prisma.$transaction((tx) => this.applyTeeth(tx, chart, fdis, dto, actor));
   }
 
   /** Locks each tooth row (FOR UPDATE), then appends the PREVIOUS state to its history and writes the new one. Runs inside the caller's transaction. */
-  private async applyTeeth(tx: Prisma.TransactionClient, chart: { id: string; clinicId: string; teeth: Array<{ id: string; fdiNumber: number }> }, fdis: number[], patch: ToothPatch) {
+  private async applyTeeth(tx: Prisma.TransactionClient, chart: { id: string; clinicId: string; teeth: Array<{ id: string; fdiNumber: number }> }, fdis: number[], patch: ToothPatch, actor: ClinicalActor) {
+    const reason = typeof patch.reason === 'string' ? patch.reason.trim() : '';
+    if (reason.length < AMENDMENT_REASON_MIN || reason.length > AMENDMENT_REASON_MAX) throw new BadRequestException(`A reason of ${AMENDMENT_REASON_MIN}-${AMENDMENT_REASON_MAX} characters is required for every tooth amendment`);
     const out: unknown[] = [];
     for (const fdi of fdis) {
-      const ref = chart.teeth.find((t) => t.fdiNumber === fdi);
+      let ref = chart.teeth.find((t) => t.fdiNumber === fdi);
+      if (!ref && isPrimaryFdi(fdi)) {
+        // CH-1: a chart is created with the 32 permanent teeth; a primary tooth gets its row the first time it is charted (mixed dentition).
+        // skipDuplicates = ON CONFLICT DO NOTHING, so a concurrent first charting of the same tooth cannot abort this transaction.
+        await tx.tooth.createMany({ data: [{ chartId: chart.id, clinicId: chart.clinicId, fdiNumber: fdi }], skipDuplicates: true });
+        const made = await tx.tooth.findFirst({ where: { chartId: chart.id, clinicId: chart.clinicId, fdiNumber: fdi }, select: { id: true, fdiNumber: true } });
+        if (made) ref = made;
+      }
       if (!ref) throw new NotFoundException(`Tooth ${fdi} not found`);
       await tx.$queryRaw`SELECT id FROM teeth WHERE id = ${ref.id}::uuid AND clinic_id = ${chart.clinicId}::uuid FOR UPDATE`;
       const tooth = await tx.tooth.findFirst({ where: { id: ref.id, clinicId: chart.clinicId } });
       if (!tooth) throw new NotFoundException(`Tooth ${fdi} not found`);
-      const historyEntry = { condition: tooth.condition, affectedSurfaces: tooth.affectedSurfaces ?? [], notes: tooth.notes, changedAt: new Date().toISOString() };
+      const historyEntry = { condition: tooth.condition, affectedSurfaces: tooth.affectedSurfaces ?? [], notes: tooth.notes, changedAt: new Date().toISOString(), changedById: actor.id, changedByRole: actor.role, reason };
       out.push(await tx.tooth.update({
         where: { id: tooth.id },
         data: {
@@ -218,7 +227,7 @@ export class EhrService {
   }
 
   private assertFdi(n: number) {
-    if (!ALL_FDI.includes(n)) throw new BadRequestException(`FDI number ${n} is not a valid permanent tooth`);
+    if (!isSupportedFdi(n)) throw new BadRequestException(`FDI number ${n} is not a valid permanent (11-48) or primary (51-85) tooth`);
   }
 
   private rejectUnsupported(dto: { treatmentNote?: unknown }) {
