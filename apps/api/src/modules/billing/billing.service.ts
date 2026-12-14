@@ -1,5 +1,5 @@
 import {
-  Injectable, NotFoundException, BadRequestException,
+  Injectable, NotFoundException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -12,6 +12,30 @@ import { unflaggedPaymentWhere } from './reconciliation';
 import { BillingActor, assertBillingActor, invoiceOwnerScope } from './billing-privacy';
 import { calculateInvoice } from './invoice-calculation';
 import { MoneyError, basisPointsToDecimal, paiseToDecimal } from '../../common/money';
+
+/** Prepared, validated input for `BillingService.createInvoiceInTx`. */
+export interface CreateInvoiceInTxInput {
+  patientId:      string;
+  appointmentId?: string | null;
+  dentistId:      string | null;
+  dueDate?:       string | Date;
+  notes?:         string;
+  calc:           ReturnType<typeof calculateInvoice>;
+  /** R-01 Step 4: stored with the invoice by the plan-to-invoice path only (both set or both absent; CHECK invoices_idempotency_pair_chk). Manual invoices pass neither. */
+  idempotencyKey?:     string;
+  requestFingerprint?: string;
+  lines: {
+    description:     string;
+    toothNumber?:    string;
+    quantity:        number;
+    unitPrice:       string;
+    discountPercent: string;
+    lineTotal:       string;
+    /** R-01 Step 4: set by the plan path so the created lines can be matched back to their plan items; the manual path passes neither. */
+    procedureId?:    string | null;
+    sortOrder?:      number;
+  }[];
+}
 
 @Injectable()
 export class BillingService {
@@ -77,58 +101,78 @@ export class BillingService {
       discountPercent: basisPointsToDecimal(calc.lines[i].discountBp),
       lineTotal:       dec(calc.lines[i].lineTotalPaise),
     }));
-    const totalAmount = dec(calc.totalPaise);
 
     // WP-BILL-2A: invoice header, line items, the patient's outstanding balance and the invoice number are ONE transaction: all succeed or none do.
-    // The patient row is locked (tenant-scoped) first, so concurrent invoices for one patient serialise their balance updates; the counter upsert
-    // then serialises numbering per clinic. Lock order is always patient -> counter; payments lock invoice -> patient, and a new invoice is invisible
-    // to them until commit, so no cycle exists.
-    return this.prisma.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<{ id: string }[]>(
-        Prisma.sql`SELECT id FROM patients WHERE id = ${dto.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR UPDATE`,
-      );
-      if (locked.length === 0) throw new NotFoundException('Patient not found');
+    // The transaction body is `createInvoiceInTx` (R-01 Step 1, DE-R01-TDS-001 v1.6 section 14.2), shared with the future plan-to-invoice path.
+    return this.prisma.$transaction((tx) => this.createInvoiceInTx(tx, clinicId, {
+      patientId:     dto.patientId,
+      appointmentId: dto.appointmentId,
+      dentistId:     ownerId,
+      dueDate:       dto.dueDate,
+      notes:         dto.notes,
+      calc,
+      lines,
+    }));
+  }
 
-      const invoiceNumber = await this.allocateInvoiceNumber(tx, clinicId);
+  /**
+   * Post-validation body of invoice creation, to run INSIDE the caller's transaction (`tx`). Behaviour is exactly that of the former inline body of
+   * `create` (pinned by billing-create-characterisation.spec.ts): the patient row is locked (tenant-scoped) first, so concurrent invoices for one
+   * patient serialise their balance updates; the counter upsert then serialises numbering per clinic; the invoice and lines are inserted; and the
+   * patient's outstanding balance is increased by the total. Lock order is always patient -> counter; payments lock invoice -> patient, and a new
+   * invoice is invisible to them until commit, so no cycle exists. The caller validates the patient, ownership and money input BEFORE opening the
+   * transaction and supplies the prepared `calc` and `lines`.
+   */
+  async createInvoiceInTx(tx: Prisma.TransactionClient, clinicId: string, input: CreateInvoiceInTxInput) {
+    const dec = paiseToDecimal;
+    const totalAmount = dec(input.calc.totalPaise);
 
-      const invoice = await tx.invoice.create({
-        data: {
-          clinicId,
-          invoiceNumber,
-          patientId:      dto.patientId,
-          appointmentId:  dto.appointmentId,
-          dentistId:      ownerId,
-          invoiceDate:    new Date(),
-          dueDate:        dto.dueDate ? new Date(dto.dueDate) : undefined,
-          subtotal:       dec(calc.subtotalPaise),
-          discountPercent: basisPointsToDecimal(calc.discountBp),
-          discountAmount: dec(calc.discountPaise),
-          taxPercent:     basisPointsToDecimal(calc.taxBp),
-          taxAmount:      dec(calc.taxPaise),
-          cgst:           dec(calc.cgstPaise),
-          sgst:           dec(calc.sgstPaise),
-          igst:          '0.00',
-          totalAmount,
-          paidAmount:    '0.00',
-          balanceAmount: totalAmount,
-          notes:         dto.notes,
-          status:        'draft',
-          items: { create: lines },
-        },
-        include: {
-          items:   true,
-          patient: { select: { id: true, fullName: true, phone: true } },
-        },
-      });
+    const locked = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT id FROM patients WHERE id = ${input.patientId}::uuid AND clinic_id = ${clinicId}::uuid FOR UPDATE`,
+    );
+    if (locked.length === 0) throw new NotFoundException('Patient not found');
 
-      const bumped = await tx.patient.updateMany({
-        where: { id: dto.patientId, clinicId },
-        data:  { outstandingBalance: { increment: totalAmount } },
-      });
-      if (bumped.count !== 1) throw new NotFoundException('Patient not found');   // rolls the whole transaction back
+    const invoiceNumber = await this.allocateInvoiceNumber(tx, clinicId);
 
-      return invoice;
+    const invoice = await tx.invoice.create({
+      data: {
+        clinicId,
+        invoiceNumber,
+        patientId:      input.patientId,
+        appointmentId:  input.appointmentId,
+        dentistId:      input.dentistId,
+        invoiceDate:    new Date(),
+        dueDate:        input.dueDate ? new Date(input.dueDate) : undefined,
+        subtotal:       dec(input.calc.subtotalPaise),
+        discountPercent: basisPointsToDecimal(input.calc.discountBp),
+        discountAmount: dec(input.calc.discountPaise),
+        taxPercent:     basisPointsToDecimal(input.calc.taxBp),
+        taxAmount:      dec(input.calc.taxPaise),
+        cgst:           dec(input.calc.cgstPaise),
+        sgst:           dec(input.calc.sgstPaise),
+        igst:          '0.00',
+        totalAmount,
+        paidAmount:    '0.00',
+        balanceAmount: totalAmount,
+        notes:         input.notes,
+        status:        'draft',
+        idempotencyKey:     input.idempotencyKey,
+        requestFingerprint: input.requestFingerprint,
+        items: { create: input.lines },
+      },
+      include: {
+        items:   true,
+        patient: { select: { id: true, fullName: true, phone: true } },
+      },
     });
+
+    const bumped = await tx.patient.updateMany({
+      where: { id: input.patientId, clinicId },
+      data:  { outstandingBalance: { increment: totalAmount } },
+    });
+    if (bumped.count !== 1) throw new NotFoundException('Patient not found');   // rolls the whole transaction back
+
+    return invoice;
   }
 
   // ── List invoices ─────────────────────────────────────────────────────────
@@ -234,7 +278,21 @@ export class BillingService {
 
   // ── Cancel invoice ────────────────────────────────────────────────────────
 
-  async cancel(clinicId: string, invoiceId: string) {
-    return this.ledger.cancelInvoice(clinicId, invoiceId);
+  async cancel(clinicId: string, invoiceId: string, actorId: string | null = null) {
+    try {
+      return await this.ledger.cancelInvoice(clinicId, invoiceId, actorId);
+    } catch (e) {
+      // D-30: a lock timeout (SQLSTATE 55P03, including when Prisma wraps it) on the cancellation path is a retryable 409. Mapped here only; the global classifier is untouched.
+      const code = e instanceof Prisma.PrismaClientKnownRequestError ? String((e.meta as { code?: unknown } | undefined)?.code ?? /Code:\s*`?(\w{5})/.exec(e.message)?.[1] ?? '') : '';
+      // R-01 G-1 / D1: a real deadlock (SQLSTATE 40P01) is retryable too. Prisma surfaces it as PrismaClientUnknownRequestError whose SQLSTATE is only inside the message text
+      // (`code: "40P01"`), so it is matched there as well as in meta.code. Cancellation path only; no retry is attempted and the transaction has already rolled back.
+      if (code === '40P01' || (e instanceof Error && /\b40P01\b|deadlock detected/i.test(e.message))) {
+        throw new ConflictException('invoice_busy: the invoice was being updated by another request at the same moment; nothing was changed, retry shortly');
+      }
+      if (code === '55P03' || (e instanceof Error && /lock timeout|55P03/i.test(e.message))) {
+        throw new ConflictException('invoice_busy: the invoice is being updated by another request; nothing was changed, retry shortly');
+      }
+      throw e;
+    }
   }
 }

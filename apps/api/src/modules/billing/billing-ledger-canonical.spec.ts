@@ -15,6 +15,8 @@ function fake(invoice: Record<string, unknown>, original?: Record<string, unknow
   const log: Log = [];
   const tx: any = {
     $queryRaw: jest.fn(async () => { log.push(['lock', null]); return [{ id: 'inv' }]; }),
+    $executeRawUnsafe: jest.fn(async () => 0),                       // R-01: SET LOCAL lock_timeout on the cancel transaction
+    treatmentPlanItem: { findMany: async () => [] },                  // R-01: a manual invoice has no linked plan item, so the release step is a no-op
     invoice: { findUniqueOrThrow: async () => invoice, update: async (a: any) => { log.push(['invoice.update', a.data]); return {}; } },
     payment: {
       findFirst: async () => null, findMany: async () => [],

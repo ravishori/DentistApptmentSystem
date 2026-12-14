@@ -24,6 +24,7 @@ export default function TreatmentsPage() {
   const patientId = params?.get('patientId') ?? undefined;
   const canRead = hasPermission(user?.role, 'plans:read');
   const canWrite = hasPermission(user?.role, 'plans:write');
+  const canInvoice = hasPermission(user?.role, 'plans:invoice');   // convenience only: the API enforces plans:invoice and plan ownership
   const canManageCatalog = hasPermission(user?.role, 'catalog:manage');
   const [view, setView] = useState<View>('plans');
   const [search, setSearch] = useState('');
@@ -84,7 +85,7 @@ export default function TreatmentsPage() {
                 action={!q && canWrite ? <Button size="sm" onClick={() => setCreating(true)}><Plus className="h-3.5 w-3.5" /> New Plan</Button> : undefined}
               />
             )}
-            {plans.isSuccess && rows.length > 0 && <div className="space-y-3">{rows.map((p) => <PlanCard key={p.id} plan={p} canWrite={canWrite} />)}</div>}
+            {plans.isSuccess && rows.length > 0 && <div className="space-y-3">{rows.map((p) => <PlanCard key={p.id} plan={p} canWrite={canWrite} invoicing={{ allowed: canInvoice, role: user?.role, userId: user?.id }} />)}</div>}
           </>
         )}
       </div>

@@ -18,6 +18,7 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MAX_AMOUNT_PAISE, MoneyError, paiseToDecimal, toPaise, toPaiseStrict } from '../../common/money';
+import { CANCEL_LOCK_TIMEOUT_MS, CANCEL_TX_OPTIONS, releaseOrHoldPlanItems } from './invoice-plan-release';
 
 type Tx = Prisma.TransactionClient;
 
@@ -296,8 +297,10 @@ export class BillingLedgerService {
   // ── Cancel ────────────────────────────────────────────────────────────────
 
   /** Serialised with payments/refunds by the same row lock; a repeated cancel is rejected so the patient balance is released once. */
-  async cancelInvoice(clinicId: string, invoiceId: string) {
+  async cancelInvoice(clinicId: string, invoiceId: string, actorId: string | null = null) {
     return this.prisma.$transaction(async (tx) => {
+      // R-01 (D-20, D-26): the lock timeout is the first statement; the explicit Prisma options on this transaction are candidates pending gate G-9.
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${CANCEL_LOCK_TIMEOUT_MS}ms'`);
       const invoice = await this.lockInvoice(tx, clinicId, invoiceId);
       if (!invoice) throw new NotFoundException('Invoice not found');
       if (invoice.status === 'paid') throw new BadRequestException('Cannot cancel a paid invoice');
@@ -305,7 +308,9 @@ export class BillingLedgerService {
       await tx.invoice.update({ where: { id: invoiceId }, data: { status: 'cancelled' } });
       // Release the outstanding balance that was reserved when the invoice was created
       await tx.patient.update({ where: { id: invoice.patientId }, data: { outstandingBalance: { decrement: paiseToDecimal(paise(invoice.balanceAmount)) } } });
+      // R-01 (OC-8 Option A, D-29): additive plan-item release/hold in the same transaction; reads and writes no money; a no-op for invoices with no linked plan item.
+      await releaseOrHoldPlanItems(tx, { clinicId, invoice, actorId });
       return { success: true };
-    });
+    }, CANCEL_TX_OPTIONS);
   }
 }

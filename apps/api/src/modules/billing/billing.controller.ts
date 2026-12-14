@@ -181,9 +181,10 @@ export class BillingController {
   @ApiOperation({ summary: 'Cancel a draft or unpaid invoice' })
   cancel(
     @ClinicId() clinicId: string,
+    @UserId() userId: string,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.billingService.cancel(clinicId, id);
+    return this.billingService.cancel(clinicId, id, userId ?? null);
   }
 
   // ── Treatment Packages ────────────────────────────────────────────────────
